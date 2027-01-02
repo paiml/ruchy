@@ -1,0 +1,566 @@
+-- What Ruchy itself checks of a release, from one checkout of its tag:
+--   package         cargo packs it, under the version of the tag
+--   installs        the package builds with its lock file, and the binary checks, runs and faults
+--   package_builds  the tests that are in the package compile where it is unpacked
+--   suite           every test target and the doc tests, in the checkout
+--   package_tests   and pass there
+-- One line for each; the status is 0 when all are ok. Nothing is published.
+--
+-- usage: ruchy run scripts/release-check.ruchy -- TAG   (or, before there is a tag, a commit)
+--        ruchy run scripts/release-check.ruchy -- --self-test
+--
+--   RUCHY_REPO  where the tag is taken from; without it this repository, as it is on this machine
+--   TMPDIR      a folder with 8 GB of room; what is made there is removed at the end
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def cat2 (a : Str) (b : Str) : Str :=
+  str_join "" [a, b]
+
+def cat3 (a : Str) (b : Str) (c : Str) : Str :=
+  str_join "" [a, b, c]
+
+def cat4 (a : Str) (b : Str) (c : Str) (d : Str) : Str :=
+  str_join "" [a, b, c, d]
+
+def cat5 (a : Str) (b : Str) (c : Str) (d : Str) (e : Str) : Str :=
+  str_join "" [a, b, c, d, e]
+
+def env_or (name : Str) (fallback : Str) : Result Str IoError :=
+  match env_var name
+  | Ok v => Ok (if v != "" then v else fallback)
+  | Err _ => Ok fallback
+
+def is_dir_bool (p : Str) : Result Bool IoError :=
+  match is_dir p
+  | Ok b => Ok b
+  | Err _ => Ok false
+
+def is_file_bool (p : Str) : Result Bool IoError :=
+  match is_file p
+  | Ok b => Ok b
+  | Err _ => Ok false
+
+def is_symlink_bool (p : Str) : Result Bool IoError :=
+  match is_symlink p
+  | Ok b => Ok b
+  | Err _ => Ok false
+
+def pad_right (s : Str) (width : Nat) : Str :=
+  let mut out := s
+  while out.len < width do
+    out := cat2 out " "
+  out
+
+def pad_left (s : Str) (width : Nat) : Str :=
+  let mut out := s
+  while out.len < width do
+    out := cat2 " " out
+  out
+
+def last_line (text : Str) : Str :=
+  let lines := str_lines text
+  if lines.len == 0 then
+    ""
+  else
+    lines[lines.len - 1]
+
+def is_version_tag (tag : Str) : Bool :=
+  str_starts_with tag "v0" || str_starts_with tag "v1" || str_starts_with tag "v2" || str_starts_with tag "v3" || str_starts_with tag "v4" || str_starts_with tag "v5" || str_starts_with tag "v6" || str_starts_with tag "v7" || str_starts_with tag "v8" || str_starts_with tag "v9"
+
+def check_tag_matches_version (tag : Str) (version : Str) : (Bool, Str) :=
+  if tag == "" || version == "" then
+    (false, "error: tag and version must both be non-empty")
+  else if is_version_tag tag && tag != cat2 "v" version then
+    (false, cat4 "error: " tag " is of version " version)
+  else
+    (true, "")
+
+def parse_cargo_version (toml_text : Str) : Str :=
+  let lines := str_lines toml_text
+  let mut found := ""
+  let mut matched := false
+  let mut i : Nat := 0
+  while i < lines.len && !matched do
+    let line := lines[i]
+    if str_starts_with line "version = \"" then
+      matched := true
+      let parts := str_split line "\""
+      if parts.len >= 3 then
+        found := parts[1]
+      else ()
+    else ()
+    i := i + 1
+  found
+
+def strip_leading_spaces (s : Str) : Str :=
+  let mut rest := s
+  while str_starts_with rest " " do
+    rest := str_slice rest 1 rest.len
+  rest
+
+def is_failure_line (line : Str) : Bool :=
+  if str_starts_with line "error" || str_contains line "panicked" then
+    true
+  else if str_starts_with line " " then
+    let rest := strip_leading_spaces line
+    str_starts_with rest "FAIL" || str_starts_with rest "TIMEOUT" || str_starts_with rest "SIG"
+  else
+    false
+
+def extract_failure_lines (log : Str) : Vec Str ? :=
+  let lines := str_lines log
+  let mut uniq := fill lines.len ""
+  let mut ucount : Nat := 0
+  for i in 0 .. lines.len do
+    let line := lines[i]
+    if is_failure_line line then
+      let mut seen := false
+      let mut k : Nat := 0
+      while k < ucount && !seen do
+        if uniq[k] == line then
+          seen := true
+        else
+          k := k + 1
+      if !seen then
+        uniq[ucount] := line
+        ucount := ucount + 1
+      else ()
+    else ()
+  let start : Nat := if ucount > 40 then ucount - 40 else 0
+  let count : Nat := ucount - start
+  let mut out := fill count ""
+  for i in 0 .. count do
+    out[i] := uniq[start + i]
+  out
+
+def format_step_summary (ok : Bool) (name : Str) (secs : Nat) (log : Str) : Str :=
+  let status := if ok then "ok  " else "FAIL"
+  let name_col := pad_right name 14
+  let sec_col := pad_left (nat_to_str secs) 4
+  let tail := last_line log
+  cat5 status " " name_col (cat4 " " sec_col " s  " tail) ""
+
+def elapsed_secs (start_ms : Nat) (end_ms : Nat) : Nat :=
+  if end_ms >= start_ms then (end_ms - start_ms) / 1000 else 0
+
+def combine_out (stdout : Str) (stderr : Str) : Str :=
+  if stdout == "" then
+    stderr
+  else if stderr == "" then
+    stdout
+  else if str_ends_with stdout "\n" then
+    cat2 stdout stderr
+  else
+    cat3 stdout "\n" stderr
+
+def append_line (base : Str) (line : Str) : Str :=
+  if base == "" then
+    line
+  else if str_ends_with base "\n" then
+    cat2 base line
+  else
+    cat3 base "\n" line
+
+def strip_nextest_prefix (line : Str) : Str :=
+  let parts := str_split line "]"
+  if parts.len <= 1 then
+    str_trim line
+  else
+    str_trim parts[parts.len - 1]
+
+def extract_tests_run_summary (log : Str) : Str :=
+  let lines := str_lines log
+  let mut summary := ""
+  for i in 0 .. lines.len do
+    if str_contains lines[i] "tests run:" then
+      summary := strip_nextest_prefix lines[i]
+    else ()
+  summary
+
+def count_files_in_dir (dir : Str) : Result Nat IoError :=
+  let entries := (walk_dir dir)?
+  let mut count : Nat := 0
+  for i in 0 .. entries.len do
+    let p := path_join dir entries[i]
+    let is_f := (is_file_bool p)?
+    let is_l := (is_symlink_bool p)?
+    if is_f && !is_l then
+      count := count + 1
+    else ()
+  Ok count
+
+def record_step (name : Str) (ok : Bool) (secs : Nat) (log : Str) (work : Str) (failed : Int) (quiet : Bool) : Result Int IoError :=
+  let _ := if work != "" then
+    let _ := write_file (path_join work (cat2 name ".log")) log
+    let _ := write_file (path_join work (cat2 name ".seconds")) (cat2 (nat_to_str secs) "\n")
+    ()
+  else ()
+  let summary := format_step_summary ok name secs log
+  let _ := if !quiet then
+    let _ := (print summary)?
+    ()
+  else ()
+  if !ok then
+    let _ := if !quiet then
+      let flines := extract_failure_lines log
+      for i in 0 .. flines.len do
+        let _ := (print flines[i])?
+        ()
+    else ()
+    Ok 1
+  else
+    Ok failed
+
+def step_package (tag : Str) (version : Str) (src : Str) (packed : Str) (work : Str) : Result (Bool, Str) IoError :=
+  let (tag_ok, tag_err) := check_tag_matches_version tag version
+  if !tag_ok then
+    Ok (false, tag_err)
+  else
+    let pack_dir := path_join work "pack"
+    let (pc, pout, perr) := (exec_with "cargo" ["package", "--locked", "--no-verify", "--target-dir", pack_dir] src [] "")?
+    let plog := combine_out pout perr
+    if pc != 0 then
+      Ok (false, plog)
+    else
+      let _ := (mkdir_p packed)?
+      let crate_path := path_join pack_dir (cat3 "package/ruchy-" version ".crate")
+      let (tc, tout, terr) := (exec_with "tar" ["-xzf", crate_path, "-C", packed, "--strip-components=1"] "" [] "")?
+      let tlog := append_line plog (combine_out tout terr)
+      if tc != 0 then
+        Ok (false, tlog)
+      else
+        let nfiles := (count_files_in_dir packed)?
+        let final_line := cat5 "ruchy " version ", " (nat_to_str nfiles) " files"
+        Ok (true, append_line tlog final_line)
+
+def step_installs (version : Str) (packed : Str) (work : Str) (base_env : Vec (Str, Str) ?) : Result (Bool, Str) IoError :=
+  let root_dir := path_join work "root"
+  let rel_dir := path_join work "release"
+  let ruchy_bin := path_join root_dir "bin/ruchy"
+  let (ic, iout, ierr) := (exec_with "cargo" ["install", "--locked", "--path", packed, "--root", root_dir, "--target-dir", rel_dir] "" base_env "")?
+  let mut log := combine_out iout ierr
+  if ic != 0 then
+    Ok (false, log)
+  else
+    let (vc1, vout1, verr1) := (exec_with ruchy_bin ["--version"] work [] "")?
+    log := append_line log (combine_out vout1 verr1)
+    if vc1 != 0 || !str_contains vout1 version then
+      Ok (false, append_line log (cat4 "error: installed ruchy --version did not contain " version ": " (str_trim vout1)))
+    else
+      let double_src := "def double (x : Int) : Int := x * 2\n\ndef main : Int := double 21\n"
+      let _ := (write_file (path_join work "double.ruchy") double_src)?
+      let (cc, cout, cerr) := (exec_with ruchy_bin ["check", "double.ruchy"] work [] "")?
+      log := append_line log (combine_out cout cerr)
+      if cc != 0 then
+        Ok (false, append_line log "error: ruchy check double.ruchy failed")
+      else
+        let (rc, rout, rerr) := (exec_with ruchy_bin ["run", "double.ruchy"] work [] "")?
+        log := append_line log (combine_out rout rerr)
+        if rc != 0 || str_trim rout != "42" then
+          Ok (false, append_line log (cat2 "error: ruchy run double.ruchy expected 42, got: " (str_trim rout)))
+        else
+          let fault_src := "def main : Int := [1, 2, 3][999]\n"
+          let _ := (write_file (path_join work "fault.ruchy") fault_src)?
+          let (fc, fout, ferr) := (exec_with ruchy_bin ["run", "fault.ruchy"] work [] "")?
+          log := append_line log (combine_out fout ferr)
+          let got_fault := cat3 (int_to_str fc) " " (str_trim ferr)
+          let want_fault := "3 fault.ruchy: fault: index 999 is outside a vector of length 3"
+          if got_fault != want_fault then
+            Ok (false, append_line log (cat5 "error: fault mismatch: got '" got_fault "', want '" want_fault "'"))
+          else
+            let (vc2, vout2, verr2) := (exec_with ruchy_bin ["--version"] work [] "")?
+            if vc2 != 0 then
+              Ok (false, append_line log (combine_out vout2 verr2))
+            else
+              Ok (true, append_line log (str_trim vout2))
+
+def build_step_env (base_env : Vec (Str, Str) ?) (target_dir : Str) (override_path : Str) : Vec (Str, Str) ? :=
+  let extra : Nat := if override_path != "" then 2 else 1
+  let n : Nat := base_env.len + extra
+  let mut env := fill n ("", "")
+  for i in 0 .. base_env.len do
+    env[i] := base_env[i]
+  env[base_env.len] := ("CARGO_TARGET_DIR", target_dir)
+  if override_path != "" then
+    env[base_env.len + 1] := ("PATH", override_path)
+  else ()
+  env
+
+def step_package_builds (packed : Str) (work : Str) (bin : Str) (base_env : Vec (Str, Str) ?) (cached_path : Str) : Result (Bool, Str) IoError :=
+  let target_dir := path_join work "packed-target"
+  let env := build_step_env base_env target_dir cached_path
+  let nextest_bin := path_join bin "cargo-nextest"
+  let (nc, nout, nerr) := (exec_with nextest_bin ["nextest", "run", "--locked", "--no-run"] packed env "")?
+  let log := combine_out nout nerr
+  if nc != 0 then
+    Ok (false, log)
+  else
+    Ok (true, append_line log "built")
+
+def run_all_tests (dir : Str) (target_dir : Str) (bin : Str) (profile_ci : Bool) (base_env : Vec (Str, Str) ?) (cached_path : Str) : Result (Bool, Str) IoError :=
+  let nextest_env := build_step_env base_env target_dir cached_path
+  let cargo_env := build_step_env base_env target_dir ""
+  let nextest_bin := path_join bin "cargo-nextest"
+  let (nc, nout, nerr) := if profile_ci then
+    (exec_with nextest_bin ["nextest", "run", "--locked", "--no-fail-fast", "--profile", "ci"] dir nextest_env "")?
+  else
+    (exec_with nextest_bin ["nextest", "run", "--locked", "--no-fail-fast"] dir nextest_env "")?
+  let nlog := combine_out nout nerr
+  let _ := write_file (cat2 target_dir ".txt") nlog
+  if nc != 0 then
+    Ok (false, nlog)
+  else
+    let (dc, dout, derr) := (exec_with "cargo" ["test", "--locked", "--doc"] dir cargo_env "")?
+    let full_log := append_line nlog (combine_out dout derr)
+    if dc != 0 then
+      Ok (false, full_log)
+    else
+      let summary := extract_tests_run_summary nlog
+      if summary == "" then
+        Ok (false, append_line full_log "error: nextest output missing 'tests run:' summary")
+      else
+        Ok (true, append_line full_log summary)
+
+def resolve_here (u : ()) : Result Str IoError :=
+  let in_scripts := (is_file_bool "scripts/fetch-nextest.sh")?
+  if in_scripts then
+    realpath "scripts"
+  else
+    let in_here := (is_file_bool "fetch-nextest.sh")?
+    if in_here then
+      realpath "."
+    else
+      Ok ""
+
+def run_release_body (tag : Str) (work : Str) : Result Int IoError :=
+  if str_starts_with tag "-" then
+    let _ := (eprint (cat2 "error: tag must not start with '-': " tag))?
+    Ok 1
+  else
+    let here := (resolve_here ())?
+    let env_repo := (env_or "RUCHY_REPO" "")?
+    let repo := if env_repo != "" then env_repo else if here != "" then path_dirname here else ""
+    if repo == "" then
+      let _ := (eprint "error: set RUCHY_REPO or run from the repository root")?
+      Ok 1
+    else if str_starts_with repo "-" then
+      let _ := (eprint (cat2 "error: RUCHY_REPO must not start with '-': " repo))?
+      Ok 1
+    else
+      let src := path_join work "src"
+      let packed := path_join work "packed"
+      let bin := path_join work "bin"
+
+      let (cc, _, cerr) := (exec_with "git" ["clone", "--quiet", "--", repo, src] "" [] "")?
+      if cc != 0 then
+        let _ := (eprint (cat2 "error: git clone failed: " (str_trim cerr)))?
+        Ok 1
+      else
+        let (co, _, coerr) := (exec_with "git" ["-C", src, "checkout", "--quiet", "--detach", tag] "" [] "")?
+        if co != 0 then
+          let _ := (eprint (cat2 "error: git checkout failed: " (str_trim coerr)))?
+          Ok 1
+        else
+          let cargo_toml := (read_file (path_join src "Cargo.toml"))?
+          let version := parse_cargo_version cargo_toml
+          let head_sha := str_trim (exec_ok "git" ["-C", src, "rev-parse", "HEAD"])?
+          let rustc_ver := str_trim (exec_ok "rustc" ["--version"])?
+          let _ := (print (cat5 tag " is " head_sha ", " rustc_ver))?
+
+          let local_nextest := if here != "" then path_join here "fetch-nextest.sh" else ""
+          let has_local_nextest := if local_nextest != "" then (is_file_bool local_nextest)? else false
+          let fetch_nextest := if has_local_nextest then local_nextest else path_join src "scripts/fetch-nextest.sh"
+          let (fn_c, _, fn_err) := (exec_with fetch_nextest [bin] "" [] "")?
+          if fn_c != 0 then
+            let _ := (eprint (cat2 "error: fetch-nextest.sh failed: " (str_trim fn_err)))?
+            Ok 1
+          else
+            let wasmtime_dir := path_join work "wasmtime"
+            let (fw_c, _, fw_err) := (exec_with (path_join src "scripts/fetch-wasmtime.sh") [wasmtime_dir] "" [] "")?
+            if fw_c != 0 then
+              let _ := (eprint (cat2 "error: fetch-wasmtime.sh failed: " (str_trim fw_err)))?
+              Ok 1
+            else
+              let rustc_bin := path_join work "rustc-bin"
+              let _ := (mkdir_p rustc_bin)?
+              let (ln_c, _, ln_err) := (exec_with "ln" ["-s", path_join src "scripts/rustc-cache.sh", path_join rustc_bin "rustc"] "" [] "")?
+              if ln_c != 0 then
+                let _ := (eprint (cat2 "error: ln rustc-cache.sh failed: " (str_trim ln_err)))?
+                Ok 1
+              else
+                let rustc_real := str_trim (exec_ok "rustup" ["which", "rustc"])?
+                let (rvc, rv_out, rverr) := (exec_with rustc_real ["-vV"] "" [] "")?
+                if rvc != 0 then
+                  let _ := (eprint (cat2 "error: rustc -vV failed: " (str_trim rverr)))?
+                  Ok 1
+                else
+                  let (ccc, cc_out, ccerr) := (exec_with "cc" ["--version"] "" [] "")?
+                  if ccc != 0 then
+                    let _ := (eprint (cat2 "error: cc --version failed: " (str_trim ccerr)))?
+                    Ok 1
+                  else
+                    let rustc_version := cat2 rv_out cc_out
+                    let base_path := (env_or "PATH" "/usr/bin:/bin")?
+                    let cached_path := cat3 rustc_bin ":" base_path
+                    let base_env := [
+                      ("RUCHY_REQUIRE_WASMTIME", "1"),
+                      ("RUCHY_WASMTIME", path_join wasmtime_dir "wasmtime"),
+                      ("CARGO_PROFILE_DEV_DEBUG", "0"),
+                      ("CARGO_PROFILE_TEST_DEBUG", "0"),
+                      ("CARGO_INCREMENTAL", "0"),
+                      ("RUSTC_REAL", rustc_real),
+                      ("RUSTC_VERSION", rustc_version),
+                      ("RUSTC_CACHE", path_join work "rustc-cache")
+                    ]
+
+                    let mut failed := 0
+
+                    let t0 := (now_monotonic_ms ())?
+                    let (pkg_ok, pkg_log) := (step_package tag version src packed work)?
+                    let t1 := (now_monotonic_ms ())?
+                    failed := (record_step "package" pkg_ok (elapsed_secs t0 t1) pkg_log work failed false)?
+                    if failed != 0 then
+                      Ok 1
+                    else
+                      let t2 := (now_monotonic_ms ())?
+                      let (inst_ok, inst_log) := (step_installs version packed work base_env)?
+                      let t3 := (now_monotonic_ms ())?
+                      failed := (record_step "installs" inst_ok (elapsed_secs t2 t3) inst_log work failed false)?
+
+                      let t4 := (now_monotonic_ms ())?
+                      let (pb_ok, pb_log) := (step_package_builds packed work bin base_env cached_path)?
+                      let t5 := (now_monotonic_ms ())?
+                      failed := (record_step "package_builds" pb_ok (elapsed_secs t4 t5) pb_log work failed false)?
+
+                      let t6 := (now_monotonic_ms ())?
+                      let (st_ok, st_log) := (run_all_tests src (path_join work "suite-target") bin true base_env cached_path)?
+                      let t7 := (now_monotonic_ms ())?
+                      failed := (record_step "suite" st_ok (elapsed_secs t6 t7) st_log work failed false)?
+
+                      let t8 := (now_monotonic_ms ())?
+                      let (pt_ok, pt_log) := (run_all_tests packed (path_join work "packed-target") bin false base_env cached_path)?
+                      let t9 := (now_monotonic_ms ())?
+                      failed := (record_step "package_tests" pt_ok (elapsed_secs t8 t9) pt_log work failed false)?
+
+                      Ok failed
+
+def run_self_test_body (work : Str) : Result Int IoError :=
+  -- Positive controls: matching version tag, non-tag commit SHA, Cargo.toml parser.
+  let (ok_tag, _) := check_tag_matches_version "v5.22.0" "5.22.0"
+  let (ok_sha, _) := check_tag_matches_version "79a643bdf4" "5.22.0"
+  let parsed_v := parse_cargo_version "[package]\nname = \"ruchy\"\nversion = \"5.22.0\"\nedition = \"2021\"\n"
+  if !ok_tag then
+    let _ := (eprint "release-check self-test: matching tag v5.22.0 unexpectedly failed")?
+    Ok 1
+  else if !ok_sha then
+    let _ := (eprint "release-check self-test: commit SHA 79a643bdf4 unexpectedly failed")?
+    Ok 1
+  else if parsed_v != "5.22.0" then
+    let _ := (eprint (cat2 "release-check self-test: parse_cargo_version failed, got: " parsed_v))?
+    Ok 1
+  else
+    -- Negative control 1: tag mismatch fails non-zero in helper AND aborts step_package
+    -- before cargo/tar/packed creation.
+    let (bad_tag_ok, bad_tag_msg) := check_tag_matches_version "v9.9.9" "5.22.0"
+    if bad_tag_ok || bad_tag_msg != "error: v9.9.9 is of version 5.22.0" then
+      let _ := (eprint "release-check self-test: tag mismatch did not fail with expected message")?
+      Ok 1
+    else
+      let fake_src := path_join work "fake-src"
+      let fake_packed := path_join work "fake-packed"
+      let _ := (mkdir_p fake_src)?
+      let (pkg_ok, pkg_err) := (step_package "v9.9.9" "5.22.0" fake_src fake_packed work)?
+      let packed_exists := (is_dir_bool fake_packed)?
+      let pack_exists := (is_dir_bool (path_join work "pack"))?
+      if pkg_ok || !str_contains pkg_err "v9.9.9 is of version 5.22.0" || packed_exists || pack_exists then
+        let _ := (eprint (cat2 "release-check self-test: step_package did not abort cleanly on mismatched tag: " pkg_err))?
+        Ok 1
+      else
+        -- Negative control 2: empty TAG or empty VERSION (anti-vacuity) fails non-zero.
+        let (empty_tag_ok, _) := check_tag_matches_version "" "5.22.0"
+        let (empty_ver_ok, _) := check_tag_matches_version "v5.22.0" ""
+        let empty_toml := parse_cargo_version "[package]\nname = \"ruchy\"\n"
+        let empty_first_toml := parse_cargo_version "[package]\nversion = \"\"\n[other]\nversion = \"9.9.9\"\n"
+        let unterminated_toml := parse_cargo_version "[package]\nversion = \"5.22.0\n"
+        if empty_tag_ok then
+          let _ := (eprint "release-check self-test: empty tag unexpectedly passed")?
+          Ok 1
+        else if empty_ver_ok then
+          let _ := (eprint "release-check self-test: empty version unexpectedly passed")?
+          Ok 1
+        else if empty_toml != "" || empty_first_toml != "" || unterminated_toml != "" then
+          let _ := (eprint "release-check self-test: invalid Cargo.toml version unexpectedly returned non-empty")?
+          Ok 1
+        else
+          -- Negative control 3: step runner propagates failure (FAILED=1), preserves FAILED=0 on pass,
+          -- formats summary line, and extracts failure lines.
+          let f_pass := (record_step "_selftest_pass" true 0 "synthetic pass" work 0 true)?
+          let f_fail := (record_step "_selftest_fail" false 1 "error: synthetic failure" work 0 true)?
+          let f_keep := (record_step "_selftest_pass2" true 0 "synthetic pass" work 1 true)?
+          if f_pass != 0 then
+            let _ := (eprint "release-check self-test: passing check set FAILED != 0")?
+            Ok 1
+          else if f_fail != 1 then
+            let _ := (eprint "release-check self-test: failing check did not set FAILED=1")?
+            Ok 1
+          else if f_keep != 1 then
+            let _ := (eprint "release-check self-test: passing check cleared existing FAILED=1")?
+            Ok 1
+          else
+            let sum_ok := format_step_summary true "package" 12 "building...\nruchy 5.22.0, 42 files\n"
+            let sum_fail := format_step_summary false "suite" 3 "running\nerror: boom"
+            if sum_ok != "ok   package          12 s  ruchy 5.22.0, 42 files" then
+              let _ := (eprint (cat2 "release-check self-test: bad ok summary: " sum_ok))?
+              Ok 1
+            else if sum_fail != "FAIL suite             3 s  error: boom" then
+              let _ := (eprint (cat2 "release-check self-test: bad fail summary: " sum_fail))?
+              Ok 1
+            else
+              let synth_log := "ok line\n  ─ note: utf8 box drawing\nerror: compile failed\n   FAIL [0.1s] test_a\n  TIMEOUT [1.0s] test_b\n   SIGSEGV [0.2s] test_c\nthread 'main' panicked at x\nerror: compile failed\n"
+              let flines := extract_failure_lines synth_log
+              let tr_ok := extract_tests_run_summary "   Summary [ 1.234s] 10 tests run: 10 passed\n"
+              let tr_empty := extract_tests_run_summary "no summary here\n"
+              let count_dir := path_join work "count-check"
+              let _ := (mkdir_p (path_join count_dir "sub"))?
+              let _ := (write_file (path_join count_dir "a.txt") "a")?
+              let _ := (write_file (path_join count_dir "sub/b.txt") "b")?
+              let nfiles := (count_files_in_dir count_dir)?
+              if flines.len != 5 then
+                let _ := (eprint (cat2 "release-check self-test: expected 5 unique failure lines, got " (nat_to_str flines.len)))?
+                Ok 1
+              else if tr_ok != "10 tests run: 10 passed" || tr_empty != "" then
+                let _ := (eprint (cat2 "release-check self-test: extract_tests_run_summary mismatch: " tr_ok))?
+                Ok 1
+              else if nfiles != 2 then
+                let _ := (eprint (cat2 "release-check self-test: count_files_in_dir expected 2, got " (nat_to_str nfiles)))?
+                Ok 1
+              else
+                let _ := (print "release-check: self-test passed")?
+                Ok 0
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  if argv.len != 1 || argv[0] == "" then
+    let _ := (eprint "usage: ruchy run scripts/release-check.ruchy -- TAG")?
+    Ok 1
+  else
+    let tag := argv[0]
+    let work := (mktemp_dir "ruchy-release")?
+    let res := if tag == "--self-test" then
+      run_self_test_body work
+    else
+      run_release_body tag work
+    let _ := remove_temp_dir work
+    res
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := eprint "release-check: unexpected runtime or I/O error"
+    exit 1
