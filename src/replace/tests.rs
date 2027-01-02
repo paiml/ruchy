@@ -411,10 +411,23 @@ fn plain_rust_gives_what_the_interpreter_gives() {
     let dir = std::env::temp_dir().join(format!("ruchy-examples-{}", std::process::id()));
     if !crate::tests::in_package() {
         // The variants of the examples too: other numbers, and so other calls.
-        let mut script = std::process::Command::new("bash");
-        script.current_dir(env!("CARGO_MANIFEST_DIR"));
-        script.args(["scripts/examples.sh", "examples/wasm"]);
-        assert!(script.arg(&dir).status().expect("bash starts").success());
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let module =
+            compile(&root.join("scripts/examples.ruchy")).expect("examples.ruchy compiles");
+        let args = vec![
+            root.join("examples/wasm").to_string_lossy().into_owned(),
+            dir.to_string_lossy().into_owned(),
+        ];
+        let res = crate::vm::run_with_args(
+            &module,
+            &args,
+            &mut Vec::new(),
+            crate::vm::Engine::Interpreter,
+        );
+        assert!(
+            matches!(res, Ok(_) | Err(crate::vm::Fault::Exit(0))),
+            "examples.ruchy failed: {res:?}"
+        );
         let all = std::fs::read_dir(&dir).expect("the examples");
         files.extend(all.map(|e| e.expect("an entry").path()));
     }
@@ -434,6 +447,37 @@ fn plain_rust_gives_what_the_interpreter_gives() {
     let _ = std::fs::remove_dir_all(&dir);
     let least = [1_200, 25][usize::from(crate::tests::in_package())];
     assert!(count > least, "only {count} functions were compared");
+}
+
+fn random_loop_terms(
+    width: &str,
+    may_name: bool,
+    may_place: bool,
+    outer: bool,
+    number: &dyn Fn(&str) -> String,
+) -> Vec<String> {
+    let mut terms = Vec::new();
+    for (slice, often) in [("a", 12), ("b", 6), ("c", 3), ("d", 3)] {
+        if matches!(slice, "c" | "d") && !may_name {
+            continue;
+        }
+        let place = if width == "1" { "at" } else { "at + k" };
+        terms.extend(vec![format!("{slice}[{place}]"); often * 2]);
+        terms.extend(vec![format!("{slice}[p]"); often / 3]);
+    }
+    if may_place {
+        for place in ["at", "k + at", "0", "k", "i", "at + 1", "i + k"] {
+            terms.extend(["a", "b", "c"].map(|slice| format!("{slice}[{place}]")));
+        }
+        terms.extend(["at", "k", "a.len"].map(|n| number(&format!("nat_to_f64 ({n})"))));
+    }
+    if outer {
+        for value in ["w[o]", "w[o]", "w[q]", "w[i]", "w[j]"] {
+            terms.extend(vec![value.to_string(); 4]);
+        }
+        terms.extend(["o", "q", "n"].map(|n| number(&format!("nat_to_f64 {n}"))));
+    }
+    terms
 }
 
 /// A loop that walks slices, with bounds, steps and indexes drawn at random.
@@ -463,30 +507,10 @@ fn random_loop(name: usize, state: &mut u64) -> String {
         "1" => format!("at < {to}"),
         w => pick(&[&format!("at < {to}"), &format!("at + {w} <= {to}")]),
     };
-    let mut terms = Vec::new();
-    let mut lines = String::new();
-    for (slice, often) in [("a", 12), ("b", 6), ("c", 3), ("d", 3)] {
-        if matches!(slice, "c" | "d") && !may("name") {
-            continue;
-        }
-        let place = if width == "1" { "at" } else { "at + k" };
-        terms.extend(vec![format!("{slice}[{place}]"); often * 2]);
-        terms.extend(vec![format!("{slice}[p]"); often / 3]);
-    }
-    if may("place") {
-        for place in ["at", "k + at", "0", "k", "i", "at + 1", "i + k"] {
-            terms.extend(["a", "b", "c"].map(|slice| format!("{slice}[{place}]")));
-        }
-        terms.extend(["at", "k", "a.len"].map(|n| number(&format!("nat_to_f64 ({n})"))));
-    }
     // Values from around the loop, some of them only an index.
     let outer = may("outer") && pick(&["0", "1"]) == "1";
-    if outer {
-        for value in ["w[o]", "w[o]", "w[q]", "w[i]", "w[j]"] {
-            terms.extend(vec![value.to_string(); 4]);
-        }
-        terms.extend(["o", "q", "n"].map(|n| number(&format!("nat_to_f64 {n}"))));
-    }
+    let terms = random_loop_terms(&width, may("name"), may("place"), outer, &number);
+    let mut lines = String::new();
     let one = |pick: &mut dyn FnMut(&[&str]) -> String| {
         pick(&terms.iter().map(String::as_str).collect::<Vec<_>>())
     };

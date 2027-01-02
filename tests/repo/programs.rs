@@ -15,13 +15,13 @@ fn files(dir: &str, ending: &str) -> Vec<PathBuf> {
     all
 }
 
-/// Name and text of every program of a folder, sorted. `scripts/examples.sh`
+/// Name and text of every program of a folder, sorted. `scripts/examples.ruchy`
 /// writes the variants.
 fn every(dir: &str) -> Vec<(String, String)> {
-    let out = Command::new("bash")
-        .args(["scripts/examples.sh", dir])
+    let out = Command::new(env!("CARGO_BIN_EXE_ruchy"))
+        .args(["run", "scripts/examples.ruchy", "--", dir])
         .output();
-    let out = out.expect("bash starts");
+    let out = out.expect("ruchy starts");
     assert!(out.status.success(), "{out:?}");
     let all = String::from_utf8(out.stdout).expect("UTF-8");
     let named = all.split('\u{1}').skip(1);
@@ -235,9 +235,9 @@ const LARGE: [&str; 1] = ["kernel_lora_forward.wasm"];
 fn yaml_modules_are_baked_and_verified() {
     let all = fresh("modules");
     let from = all.to_str().expect("UTF-8");
-    let mut script = Command::new("bash");
-    let script = script.args(["scripts/examples.sh", "examples/yaml", from]);
-    assert!(script.status().expect("bash starts").success());
+    let mut script = Command::new(env!("CARGO_BIN_EXE_ruchy"));
+    let script = script.args(["run", "scripts/examples.ruchy", "--", "examples/yaml", from]);
+    assert!(script.status().expect("ruchy starts").success());
     let modules = files(from, "yaml");
     let count = modules.len();
     assert!(count >= 1021, "{count} modules");
@@ -296,6 +296,7 @@ fn the_export_of_the_dataset_holds_every_module() {
     let out = Command::new("bash")
         .args(["scripts/export-hf-bundle.sh", "--out"])
         .arg(&dir)
+        .env("RUCHY", env!("CARGO_BIN_EXE_ruchy"))
         .env_remove("HF_TOKEN")
         .output()
         .expect("bash starts");
@@ -322,9 +323,11 @@ fn a_wrong_table_of_variants_is_an_error() {
     std::fs::write(dir.join("k.ruchy"), "def main : Int := 1\n").expect("write");
     let by_table = |table: &str| {
         std::fs::write(dir.join("variants.txt"), table).expect("write");
-        let mut script = Command::new("bash");
-        script.arg("scripts/examples.sh").arg(&dir);
-        script.output().expect("bash starts")
+        let mut script = Command::new(env!("CARGO_BIN_EXE_ruchy"));
+        script
+            .args(["run", "scripts/examples.ruchy", "--"])
+            .arg(&dir);
+        script.output().expect("ruchy starts")
     };
     // The second kind has fewer numbers than the first.
     std::fs::write(dir.join("two.ruchy"), "def main : Int := 1 + 2\n").expect("write");
@@ -377,9 +380,13 @@ fn a_wrong_table_of_variants_is_an_error() {
     let into = |before: &str, out: &str| {
         let mut script = Command::new("bash");
         script.arg("-c").arg(format!(
-            "{before} exec bash scripts/examples.sh \"$1\" {out}"
+            "{before} exec \"$RUCHY\" run scripts/examples.ruchy -- \"$1\" {out}"
         ));
-        script.arg("_").arg(&dir).arg(dir.join("out\\t"));
+        script
+            .env("RUCHY", env!("CARGO_BIN_EXE_ruchy"))
+            .arg("_")
+            .arg(&dir)
+            .arg(dir.join("out\\t"));
         script.output().expect("bash starts").status.success()
     };
     assert!(into("", "\"$2\""));

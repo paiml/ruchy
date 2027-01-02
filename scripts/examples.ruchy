@@ -1,0 +1,670 @@
+-- examples.ruchy FOLDER [OUT]
+-- examples.ruchy --self-test
+--
+-- Every program of FOLDER (examples/wasm or examples/yaml): its files, and those
+-- that differ from one of them only in numbers, which stand in its variants.txt.
+-- They are written to OUT, or to stdout, each after a line of byte 1 and its name.
+-- A hidden file or a folder is no program. A dead link, a file with a byte 0 or 1
+-- and a name with a backslash are refused.
+--
+-- variants.txt: "= FILE PLACE ..." names a file and which of its numbers change
+-- (1 is the first). Each line below it is a program: its name, then its numbers.
+
+def cat2 (a : Str) (b : Str) : Str :=
+  str_join "" [a, b]
+
+def cat3 (a : Str) (b : Str) (c : Str) : Str :=
+  str_join "" [a, b, c]
+
+def cat4 (a : Str) (b : Str) (c : Str) (d : Str) : Str :=
+  str_join "" [a, b, c, d]
+
+def cat5 (a : Str) (b : Str) (c : Str) (d : Str) (e : Str) : Str :=
+  str_join "" [a, b, c, d, e]
+
+def get_soh (u : ()) : Result Str IoError :=
+  exec_ok "printf" ["\\001"]
+
+def is_digit (c : Str) : Bool :=
+  c == "0" || c == "1" || c == "2" || c == "3" || c == "4" || c == "5" || c == "6" || c == "7" || c == "8" || c == "9"
+
+def is_nonzero_digit (c : Str) : Bool :=
+  c == "1" || c == "2" || c == "3" || c == "4" || c == "5" || c == "6" || c == "7" || c == "8" || c == "9"
+
+def hex_val (c : Str) : Nat :=
+  if c == "0" then 0
+  else if c == "1" then 1
+  else if c == "2" then 2
+  else if c == "3" then 3
+  else if c == "4" then 4
+  else if c == "5" then 5
+  else if c == "6" then 6
+  else if c == "7" then 7
+  else if c == "8" then 8
+  else if c == "9" then 9
+  else if c == "a" then 10
+  else if c == "b" then 11
+  else if c == "c" then 12
+  else if c == "d" then 13
+  else if c == "e" then 14
+  else 15
+
+def hash_slot (key : Str) (cap : Nat) : Nat :=
+  let h := str_slice (sha256_str key) 0 6
+  let cs := str_split h ""
+  let mut acc : Nat := 0
+  for i in 0 .. cs.len do
+    acc := acc * 16 + hex_val cs[i]
+  acc % cap
+
+def table_contains (tbl : Vec Str ?) (key : Str) : Bool :=
+  let cap := tbl.len
+  let mut idx := hash_slot key cap
+  let mut found := false
+  let mut done := false
+  while !done do
+    let cur := tbl[idx]
+    if cur == "" then
+      done := true
+    else if cur == key then
+      found := true
+      done := true
+    else
+      idx := (idx + 1) % cap
+  found
+
+def is_valid_program_name (name : Str) : Bool :=
+  if name == "" then
+    false
+  else if str_starts_with name "." then
+    false
+  else if str_contains name "/" || str_contains name "\\" || str_contains name "\n" || str_contains name "\r" then
+    false
+  else
+    str_ends_with name ".ruchy" || str_ends_with name ".yaml"
+
+def is_valid_number (s : Str) : Bool :=
+  let cs := str_split s ""
+  let n := cs.len
+  if n == 0 then
+    false
+  else
+    let mut i : Nat := 0
+    while i < n && is_digit cs[i] do
+      i := i + 1
+    if i == 0 then
+      false
+    else if i == n then
+      true
+    else if cs[i] != "." then
+      false
+    else
+      i := i + 1
+      let frac_start := i
+      while i < n && is_digit cs[i] do
+        i := i + 1
+      i > frac_start && i == n
+
+def parse_place (s : Str) (max_count : Nat) : (Bool, Nat) :=
+  let cs := str_split s ""
+  let n := cs.len
+  if n == 0 || !is_nonzero_digit cs[0] then
+    (false, 0)
+  else
+    let mut ok := true
+    let mut val : Nat := 0
+    for i in 0 .. n do
+      if ok && is_digit cs[i] then
+        if val > max_count then
+          ok := false
+        else
+          val := val * 10 + hex_val cs[i]
+      else
+        ok := false
+    if ok && val >= 1 && val <= max_count then
+      (true, val)
+    else
+      (false, 0)
+
+def slice_chars (cs : Vec Str ?) (start : Nat) (stop : Nat) : Str :=
+  if stop <= start then
+    ""
+  else
+    let len := stop - start
+    let mut buf := fill len ""
+    for i in 0 .. len do
+      buf[i] := cs[start + i]
+    str_join "" buf
+
+def strip_final_nl (s : Str) : Str :=
+  if !str_ends_with s "\n" then
+    s
+  else
+    let cs := str_split s ""
+    if cs.len == 0 then "" else slice_chars cs 0 (cs.len - 1)
+
+def split_ws (line : Str) : Vec Str ? :=
+  let cs := str_split line ""
+  let n := cs.len
+  let mut count : Nat := 0
+  let mut in_tok := false
+  for i in 0 .. n do
+    let is_sp := cs[i] == " " || cs[i] == "\t"
+    if !is_sp && !in_tok then
+      count := count + 1
+      in_tok := true
+    else if is_sp then
+      in_tok := false
+    else ()
+  let mut out := fill count ""
+  let mut idx : Nat := 0
+  let mut i : Nat := 0
+  while i < n do
+    while i < n && (cs[i] == " " || cs[i] == "\t") do
+      i := i + 1
+    let start := i
+    while i < n && cs[i] != " " && cs[i] != "\t" do
+      i := i + 1
+    if i > start then
+      out[idx] := slice_chars cs start i
+      idx := idx + 1
+    else ()
+  out
+
+-- Split text into (before, numbers, tail, count) matching /[0-9]+(\.[0-9]+)?/.
+def parse_numbers (text : Str) : (Vec Str ?, Vec Str ?, Str, Nat) :=
+  let cs := str_split text ""
+  let n := cs.len
+  let mut count : Nat := 0
+  let mut i : Nat := 0
+  while i < n do
+    if is_digit cs[i] then
+      count := count + 1
+      while i < n && is_digit cs[i] do
+        i := i + 1
+      if i + 1 < n && cs[i] == "." && is_digit cs[i + 1] then
+        i := i + 1
+        while i < n && is_digit cs[i] do
+          i := i + 1
+      else ()
+    else
+      i := i + 1
+  let mut before := fill count ""
+  let mut numbers := fill count ""
+  let mut idx : Nat := 0
+  let mut seg_start : Nat := 0
+  i := 0
+  while i < n do
+    if is_digit cs[i] then
+      before[idx] := slice_chars cs seg_start i
+      let num_start := i
+      while i < n && is_digit cs[i] do
+        i := i + 1
+      if i + 1 < n && cs[i] == "." && is_digit cs[i + 1] then
+        i := i + 1
+        while i < n && is_digit cs[i] do
+          i := i + 1
+      else ()
+      numbers[idx] := slice_chars cs num_start i
+      idx := idx + 1
+      seg_start := i
+    else
+      i := i + 1
+  let tail := slice_chars cs seg_start n
+  (before, numbers, tail, count)
+
+def load_checked (path : Str) (soh : Str) : Result (Bool, Str, Str) IoError :=
+  match read_file path
+  | Err _ => Ok (false, "", cat2 "cannot read " path)
+  | Ok text =>
+    if text == "" then
+      Ok (false, "", cat2 "cannot read " path)
+    else if str_contains text "\0" || str_contains text soh then
+      Ok (false, "", "a file cannot be read, or has a byte 0 or 1")
+    else
+      Ok (true, text, "")
+
+def write_and_verify (out_dir : Str) (name : Str) (text : Str) : Result (Bool, Str) IoError :=
+  let dest := path_join out_dir name
+  match write_file dest text
+  | Err _ => Ok (false, cat2 "cannot write " dest)
+  | Ok _ =>
+    match read_file dest
+    | Err _ => Ok (false, cat2 "cannot write " dest)
+    | Ok back =>
+      if back != text then
+        Ok (false, cat2 "cannot write " dest)
+      else
+        Ok (true, "")
+
+-- Expand FOLDER into either OUT dir (when out_dir != "") or a stdout payload string.
+-- Returns (ok, payload_or_err_msg, stripped_trailing_nl).
+def expand_folder (folder : Str) (out_dir : Str) (soh : Str) : Result (Bool, Str, Bool) IoError :=
+  let folder_abs := match realpath folder
+    | Ok p => p
+    | Err _ => ""
+  if folder_abs == "" then
+    Ok (false, cat2 "cannot access folder " folder, false)
+  else
+    let folder_is_dir := match is_dir folder_abs
+      | Ok b => b
+      | Err _ => false
+    if !folder_is_dir then
+      Ok (false, cat2 "not a directory: " folder, false)
+    else
+      let mut out_ok := true
+      let mut err_msg := ""
+      if out_dir != "" then
+        match mkdir_p out_dir
+        | Ok _ => ()
+        | Err _ =>
+          out_ok := false
+          err_msg := cat2 "cannot create directory " out_dir
+      else ()
+      if !out_ok then
+        Ok (false, err_msg, false)
+      else
+        let entries := match list_dir folder_abs
+          | Ok es => es
+          | Err _ =>
+            out_ok := false
+            err_msg := cat2 "cannot list " folder_abs
+            fill 0 ""
+        if !out_ok then
+          Ok (false, err_msg, false)
+        else
+          let variants_path := path_join folder_abs "variants.txt"
+          let (ok_v, vtext, v_err) := (load_checked variants_path soh)?
+          if !ok_v then
+            Ok (false, v_err, false)
+          else
+            let lines := str_lines vtext
+            if lines.len == 0 then
+              Ok (false, "variants.txt ends too early", false)
+            else
+              let mut kept_cap : Nat := 64
+              let mut kept_tbl := fill kept_cap ""
+              let mut kept_count : Nat := 0
+              let mut written_cap : Nat := 128
+              let mut written_tbl := fill written_cap ""
+              let mut written_count : Nat := 0
+              let mut chunks := fill (if out_dir == "" then 128 else 1) ""
+              let mut chunk_len : Nat := 0
+              let mut ext_pass : Nat := 0
+              while ext_pass < 2 && out_ok do
+                let want_ext := if ext_pass == 0 then ".ruchy" else ".yaml"
+                let mut ei : Nat := 0
+                while ei < entries.len && out_ok do
+                  let name := entries[ei]
+                  ei := ei + 1
+                  if !str_starts_with name "." && str_ends_with name want_ext then
+                    let full := path_join folder_abs name
+                    let sym := match is_symlink full
+                      | Ok b => b
+                      | Err _ => false
+                    if sym then
+                      match realpath full
+                      | Ok _ => ()
+                      | Err _ =>
+                        out_ok := false
+                        err_msg := cat2 name " is a dead link"
+                    else ()
+                    if out_ok then
+                      let is_f := match is_file full
+                        | Ok b => b
+                        | Err _ => false
+                      if is_f then
+                        if !is_valid_program_name name then
+                          out_ok := false
+                          err_msg := cat2 "not a name for a program: " name
+                        else
+                          let (ok_r, text, r_err) := (load_checked full soh)?
+                          if !ok_r then
+                            out_ok := false
+                            err_msg := r_err
+                          else
+                            -- Resize kept_tbl if load factor >= 0.5
+                            if kept_count * 2 >= kept_cap then
+                              let new_cap := kept_cap * 2
+                              let mut new_tbl := fill new_cap ""
+                              for ri in 0 .. kept_cap do
+                                let k := kept_tbl[ri]
+                                if k != "" then
+                                  let mut slot := hash_slot k new_cap
+                                  while new_tbl[slot] != "" do
+                                    slot := (slot + 1) % new_cap
+                                  new_tbl[slot] := k
+                                else ()
+                              kept_tbl := new_tbl
+                              kept_cap := new_cap
+                            else ()
+                            let mut kslot := hash_slot name kept_cap
+                            while kept_tbl[kslot] != "" && kept_tbl[kslot] != name do
+                              kslot := (kslot + 1) % kept_cap
+                            if kept_tbl[kslot] == "" then
+                              kept_tbl[kslot] := name
+                              kept_count := kept_count + 1
+                            else ()
+                            -- Insert into written_tbl
+                            if written_count * 2 >= written_cap then
+                              let new_cap := written_cap * 2
+                              let mut new_tbl := fill new_cap ""
+                              for ri in 0 .. written_cap do
+                                let k := written_tbl[ri]
+                                if k != "" then
+                                  let mut slot := hash_slot k new_cap
+                                  while new_tbl[slot] != "" do
+                                    slot := (slot + 1) % new_cap
+                                  new_tbl[slot] := k
+                                else ()
+                              written_tbl := new_tbl
+                              written_cap := new_cap
+                            else ()
+                            let mut wslot := hash_slot name written_cap
+                            while written_tbl[wslot] != "" && written_tbl[wslot] != name do
+                              wslot := (wslot + 1) % written_cap
+                            if written_tbl[wslot] == name then
+                              out_ok := false
+                              err_msg := cat2 "two programs are called " name
+                            else
+                              written_tbl[wslot] := name
+                              written_count := written_count + 1
+                              if out_dir == "" then
+                                if chunk_len >= chunks.len then
+                                  let mut new_chunks := fill (chunks.len * 2) ""
+                                  for ci in 0 .. chunk_len do
+                                    new_chunks[ci] := chunks[ci]
+                                  chunks := new_chunks
+                                else ()
+                                chunks[chunk_len] := cat4 soh name "\n" text
+                                chunk_len := chunk_len + 1
+                              else
+                                let (wok, werr) := (write_and_verify out_dir name text)?
+                                if !wok then
+                                  out_ok := false
+                                  err_msg := werr
+                                else ()
+                      else ()
+                    else ()
+                  else ()
+                ext_pass := ext_pass + 1
+              if !out_ok then
+                Ok (false, err_msg, false)
+              else
+                let mut alone := ""
+                let mut has_header := false
+                let mut num_places : Nat := 0
+                let zero_nat : Nat := 0
+                let mut place_idx := fill 1 zero_nat
+                let mut parts := fill 1 ""
+                let mut li : Nat := 0
+                while li < lines.len && out_ok do
+                  let line := lines[li]
+                  let ws := split_ws line
+                  if ws.len > 0 && ws[0] == "=" then
+                    if alone != "" then
+                      out_ok := false
+                      err_msg := cat2 "no program of " alone
+                    else if ws.len < 3 then
+                      out_ok := false
+                      err_msg := cat2 "invalid header on line " (nat_to_str (li + 1))
+                    else
+                      let base_name := ws[1]
+                      if !table_contains kept_tbl base_name then
+                        out_ok := false
+                        err_msg := cat3 "no program " base_name " in the folder"
+                      else
+                        alone := base_name
+                        let base_path := path_join folder_abs base_name
+                        let (ok_b, btext, b_err) := (load_checked base_path soh)?
+                        if !ok_b then
+                          out_ok := false
+                          err_msg := b_err
+                        else
+                          let (before, numbers, tail, count) := parse_numbers btext
+                          let np := ws.len - 2
+                          let mut pidx := fill np zero_nat
+                          let mut prev_p : Nat := 0
+                          let mut pi : Nat := 0
+                          while pi < np && out_ok do
+                            let tok := ws[pi + 2]
+                            let (pok, pval) := parse_place tok count
+                            if !pok || (pi > 0 && pval <= prev_p) then
+                              out_ok := false
+                              err_msg := cat4 base_name " has no number " tok " here"
+                            else
+                              pidx[pi] := pval - 1
+                              prev_p := pval
+                            pi := pi + 1
+                          if out_ok then
+                            let mut new_parts := fill (count * 2 + 1) ""
+                            for m in 0 .. count do
+                              new_parts[m * 2] := before[m]
+                              new_parts[m * 2 + 1] := numbers[m]
+                            new_parts[count * 2] := tail
+                            parts := new_parts
+                            place_idx := pidx
+                            num_places := np
+                            has_header := true
+                          else ()
+                  else
+                    if !has_header || ws.len != num_places + 1 then
+                      out_ok := false
+                      err_msg := cat5 "line " (nat_to_str (li + 1)) " has " (nat_to_str ws.len) " fields"
+                    else
+                      alone := ""
+                      let vname := ws[0]
+                      if !is_valid_program_name vname then
+                        out_ok := false
+                        err_msg := cat2 "not a name for a program: " vname
+                      else
+                        if written_count * 2 >= written_cap then
+                          let new_cap := written_cap * 2
+                          let mut new_tbl := fill new_cap ""
+                          for ri in 0 .. written_cap do
+                            let k := written_tbl[ri]
+                            if k != "" then
+                              let mut slot := hash_slot k new_cap
+                              while new_tbl[slot] != "" do
+                                slot := (slot + 1) % new_cap
+                              new_tbl[slot] := k
+                            else ()
+                          written_tbl := new_tbl
+                          written_cap := new_cap
+                        else ()
+                        let mut wslot := hash_slot vname written_cap
+                        while written_tbl[wslot] != "" && written_tbl[wslot] != vname do
+                          wslot := (wslot + 1) % written_cap
+                        if written_tbl[wslot] == vname then
+                          out_ok := false
+                          err_msg := cat2 "two programs are called " vname
+                        else
+                          written_tbl[wslot] := vname
+                          written_count := written_count + 1
+                          let mut k : Nat := 0
+                          while k < num_places && out_ok do
+                            let val := ws[k + 1]
+                            if !is_valid_number val then
+                              out_ok := false
+                              err_msg := cat4 "line " (nat_to_str (li + 1)) ": not a number: " val
+                            else
+                              parts[place_idx[k] * 2 + 1] := val
+                            k := k + 1
+                          if out_ok then
+                            let rendered := str_join "" parts
+                            if out_dir == "" then
+                              if chunk_len >= chunks.len then
+                                let mut new_chunks := fill (chunks.len * 2) ""
+                                for ci in 0 .. chunk_len do
+                                  new_chunks[ci] := chunks[ci]
+                                chunks := new_chunks
+                              else ()
+                              chunks[chunk_len] := cat4 soh vname "\n" rendered
+                              chunk_len := chunk_len + 1
+                            else
+                              let (wok, werr) := (write_and_verify out_dir vname rendered)?
+                              if !wok then
+                                out_ok := false
+                                err_msg := werr
+                              else ()
+                          else ()
+                  li := li + 1
+                if !out_ok then
+                  Ok (false, err_msg, false)
+                else if alone != "" then
+                  Ok (false, "variants.txt ends too early", false)
+                else if out_dir == "" then
+                  let mut had_nl := false
+                  if chunk_len > 0 then
+                    let last_c := chunks[chunk_len - 1]
+                    if str_ends_with last_c "\n" then
+                      chunks[chunk_len - 1] := strip_final_nl last_c
+                      had_nl := true
+                    else ()
+                  else ()
+                  Ok (true, str_join "" chunks, had_nl)
+                else
+                  Ok (true, "", false)
+
+def fail_st (msg : Str) : Result Int IoError :=
+  let _ := (eprint msg)?
+  Ok 1
+
+def run_self_test_in (st_tmp : Str) (soh : Str) : Result Int IoError :=
+  -- (a) Positive control: valid folder expands to stdout and OUT dir.
+  let d_ok := path_join st_tmp "ok"
+  let d_out := path_join st_tmp "out"
+  let _ := (mkdir_p d_ok)?
+  let _ := (write_file (path_join d_ok "base.ruchy") "let x = 1\n")?
+  let _ := (write_file (path_join d_ok "variants.txt") "= base.ruchy 1\nv2.ruchy 2\n")?
+  let (ok_a1, out_a1, nl_a1) := (expand_folder d_ok "" soh)?
+  let full_a1 := if nl_a1 then cat2 out_a1 "\n" else out_a1
+  let exp_a1 := cat5 soh "base.ruchy\nlet x = 1\n" soh "v2.ruchy\nlet x = 2\n" ""
+  if !ok_a1 || full_a1 != exp_a1 then
+    fail_st "SELF-TEST FAIL: stdout expansion mismatch"
+  else
+    let (ok_a2, _, _) := (expand_folder d_ok d_out soh)?
+    if !ok_a2 then
+      fail_st "SELF-TEST FAIL: OUT dir expansion failed"
+    else
+      let out_files := (list_dir d_out)?
+      let b_txt := (read_file (path_join d_out "base.ruchy"))?
+      let v_txt := (read_file (path_join d_out "v2.ruchy"))?
+      if out_files.len != 2 || b_txt != "let x = 1\n" || v_txt != "let x = 2\n" then
+        fail_st "SELF-TEST FAIL: OUT dir file contents mismatch"
+      else
+        -- (b) Dead symlink in folder fails non-zero.
+        let d_dead := path_join st_tmp "dead"
+        let _ := (mkdir_p d_dead)?
+        let _ := (write_file (path_join d_dead "base.ruchy") "let x = 1\n")?
+        let _ := (write_file (path_join d_dead "variants.txt") "= base.ruchy 1\nv2.ruchy 2\n")?
+        let _ := (exec_ok "ln" ["-s", path_join st_tmp "does-not-exist.ruchy", path_join d_dead "broken.ruchy"])?
+        let (ok_b, _, _) := (expand_folder d_dead "" soh)?
+        if ok_b then
+          fail_st "SELF-TEST FAIL: dead symlink did not fail"
+        else
+          -- (c) File containing NUL (\0) or SOH (\001) byte fails non-zero.
+          let d_nul := path_join st_tmp "nul"
+          let _ := (mkdir_p d_nul)?
+          let _ := (write_file (path_join d_nul "base.ruchy") "let x = 1\0\n")?
+          let _ := (write_file (path_join d_nul "variants.txt") "= base.ruchy 1\nv2.ruchy 2\n")?
+          let (ok_c1, _, _) := (expand_folder d_nul "" soh)?
+          if ok_c1 then
+            fail_st "SELF-TEST FAIL: NUL byte file did not fail"
+          else
+            let d_soh := path_join st_tmp "soh"
+            let _ := (mkdir_p d_soh)?
+            let _ := (write_file (path_join d_soh "base.ruchy") (cat3 "let x = 1" soh "\n"))?
+            let _ := (write_file (path_join d_soh "variants.txt") "= base.ruchy 1\nv2.ruchy 2\n")?
+            let (ok_c2, _, _) := (expand_folder d_soh "" soh)?
+            if ok_c2 then
+              fail_st "SELF-TEST FAIL: SOH byte file did not fail"
+            else
+              -- (d) variants.txt referencing a missing base file fails non-zero.
+              let d_miss := path_join st_tmp "miss"
+              let _ := (mkdir_p d_miss)?
+              let _ := (write_file (path_join d_miss "base.ruchy") "let x = 1\n")?
+              let _ := (write_file (path_join d_miss "variants.txt") "= missing.ruchy 1\nv2.ruchy 2\n")?
+              let (ok_d, _, _) := (expand_folder d_miss "" soh)?
+              if ok_d then
+                fail_st "SELF-TEST FAIL: missing base file did not fail"
+              else
+                -- (e) Anti-vacuity: empty variant section at EOF and before next header fail.
+                let d_empty := path_join st_tmp "empty"
+                let _ := (mkdir_p d_empty)?
+                let _ := (write_file (path_join d_empty "base.ruchy") "let x = 1\n")?
+                let _ := (write_file (path_join d_empty "variants.txt") "= base.ruchy 1\n")?
+                let (ok_e1, _, _) := (expand_folder d_empty "" soh)?
+                if ok_e1 then
+                  fail_st "SELF-TEST FAIL: empty variant section at EOF did not fail"
+                else
+                  let d_empty2 := path_join st_tmp "empty2"
+                  let _ := (mkdir_p d_empty2)?
+                  let _ := (write_file (path_join d_empty2 "base.ruchy") "let x = 1\n")?
+                  let _ := (write_file (path_join d_empty2 "other.ruchy") "let y = 1\n")?
+                  let _ := (write_file (path_join d_empty2 "variants.txt") "= base.ruchy 1\n= other.ruchy 1\nv2.ruchy 2\n")?
+                  let (ok_e2, _, _) := (expand_folder d_empty2 "" soh)?
+                  if ok_e2 then
+                    fail_st "SELF-TEST FAIL: empty variant section before next header did not fail"
+                  else
+                    -- (f) Duplicate program name in variants.txt fails non-zero.
+                    let d_dup := path_join st_tmp "dup"
+                    let _ := (mkdir_p d_dup)?
+                    let _ := (write_file (path_join d_dup "base.ruchy") "let x = 1\n")?
+                    let _ := (write_file (path_join d_dup "variants.txt") "= base.ruchy 1\nv2.ruchy 2\nv2.ruchy 3\n")?
+                    let (ok_f, _, _) := (expand_folder d_dup "" soh)?
+                    if ok_f then
+                      fail_st "SELF-TEST FAIL: duplicate program name did not fail"
+                    else
+                      let _ := (print "SELF-TEST OK: examples.ruchy self-test passed")?
+                      Ok 0
+
+def run_self_test (soh : Str) : Result Int IoError :=
+  let st_tmp := (mktemp_dir "examples-st")?
+  let res := run_self_test_in st_tmp soh
+  let _ := remove_temp_dir st_tmp
+  res
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  if argv.len == 0 || argv.len > 2 then
+    let _ := (eprint "usage: ruchy run scripts/examples.ruchy -- FOLDER [OUT]")?
+    Ok 1
+  else
+    let soh := (get_soh ())?
+    if argv.len == 1 && argv[0] == "--self-test" then
+      run_self_test soh
+    else if argv[0] == "--self-test" || argv[0] == "" then
+      let _ := (eprint "usage: ruchy run scripts/examples.ruchy -- FOLDER [OUT]")?
+      Ok 1
+    else
+      let folder := argv[0]
+      let out_dir := if argv.len == 2 then argv[1] else ""
+      let (ok, payload, had_nl) := (expand_folder folder out_dir soh)?
+      if !ok then
+        let _ := (eprint (cat2 "examples.ruchy: " payload))?
+        Ok 1
+      else if out_dir == "" then
+        if had_nl then
+          match print payload
+          | Ok _ => Ok 0
+          | Err _ =>
+            let _ := eprint "examples.ruchy: cannot write stdout"
+            Ok 1
+        else if payload == "" then
+          Ok 0
+        else
+          match append_file "/dev/stdout" payload
+          | Ok _ => Ok 0
+          | Err _ =>
+            let _ := eprint "examples.ruchy: cannot write stdout"
+            Ok 1
+      else
+        Ok 0
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit code
+  | Err _ =>
+    let _ := eprint "examples.ruchy: unexpected runtime or I/O error"
+    exit 1

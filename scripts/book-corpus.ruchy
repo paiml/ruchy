@@ -179,10 +179,13 @@ def strip_kept_variants (wasm_dir : Str) (variants_dir : Str) : Result () IoErro
   Ok ()
 
 def prepare_variants (script_dir : Str) (root : Str) (variants_dir : Str) : Result Bool IoError :=
-  let examples_sh := (join_path script_dir "examples.sh")?
+  let examples_ruchy := (join_path script_dir "examples.ruchy")?
   let wasm_dir := (safe_awk_path (join_path root "examples/wasm")?)?
   let safe_var := (safe_awk_path variants_dir)?
-  let (ec, _, err) := (exec examples_sh [wasm_dir, safe_var])?
+  let ruchy_cmd := match env_var "RUCHY"
+    | Ok v => if v != "" then v else "ruchy"
+    | Err _ => "ruchy"
+  let (ec, _, err) := (exec ruchy_cmd ["run", examples_ruchy, "--", wasm_dir, safe_var])?
   if ec != 0 then
     let _ := (eprint_raw err)?
     Ok false
