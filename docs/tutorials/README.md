@@ -158,7 +158,7 @@ ruchy lm --pretrain /tmp/init.apr corpus --steps 32 --out /tmp/teacher.apr
 ruchy lm --self-play /tmp/teacher.apr /tmp/teacher.apr --rounds 8 --out /tmp/promoted.apr
 
 # 4. Package a SHA-256-sealed Hugging Face model + dataset bundle
-bash scripts/export-hf-bundle.sh --out /tmp/hf-bundle --lm /tmp/promoted.apr
+ruchy run scripts/export-hf-bundle.ruchy -- --out /tmp/hf-bundle --lm /tmp/promoted.apr
 ```
 
 ## 10. 5-Artifact Teacher/Student Self-Play (`.ruchy`, `.rs`, `.lean`, `.rt`, `.contract.yaml`) & Hot-Loop Speedups
@@ -171,7 +171,7 @@ ruchy lm --init /tmp/init.apr --seed 42
 ruchy lm --self-play /tmp/init.apr /tmp/init.apr --rounds 6 --out /tmp/out.apr --emit-dir /tmp/triples
 
 # 2. Package the full 1,071-file verified corpus + 5-tuple self-play manifest for Hugging Face
-bash scripts/export-hf-bundle.sh --out /tmp/hf-bundle --lm /tmp/out.apr --triples /tmp/triples
+ruchy run scripts/export-hf-bundle.ruchy -- --out /tmp/hf-bundle --lm /tmp/out.apr --triples /tmp/triples
 
 # 3. Verify the dual-host median-of-11 hot-loop runtime speedup receipt (x86_64 + ARM64)
 bash scripts/verify-vs-rust-speedup.sh --self-test

@@ -47,7 +47,7 @@ help:
 	@echo "  make bench-build-times, bench-test-times, metrics-show - Build and test times"
 	@echo "  make renacer-profile, renacer-baseline, renacer-anomaly - System calls of the tests"
 	@echo ""
-	@echo "Release (the release itself is scripts/publish-crates.sh):"
+	@echo "Release (the release itself is ruchy run scripts/publish-crates.ruchy):"
 	@echo "  make pre-release-checks - Run all pre-release quality checks"
 	@echo "  make prepare-publish - Dry run of the crates.io package"
 	@echo "  make release-verify - Install the published crate"
@@ -416,7 +416,7 @@ prepare-publish:
 	@echo "  [ ] No clippy warnings"
 	@echo ""
 	@echo "To publish:"
-	@echo "  scripts/publish-crates.sh"
+	@echo "  ruchy run scripts/publish-crates.ruchy"
 
 # Documentation enforcement targets
 # Ensure documentation is current

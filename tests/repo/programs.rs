@@ -293,13 +293,13 @@ fn yaml_modules_are_baked_and_verified() {
 #[test]
 fn the_export_of_the_dataset_holds_every_module() {
     let dir = fresh("export_of_the_dataset");
-    let out = Command::new("bash")
-        .args(["scripts/export-hf-bundle.sh", "--out"])
+    let out = Command::new(env!("CARGO_BIN_EXE_ruchy"))
+        .args(["run", "scripts/export-hf-bundle.ruchy", "--", "--out"])
         .arg(&dir)
         .env("RUCHY", env!("CARGO_BIN_EXE_ruchy"))
         .env_remove("HF_TOKEN")
         .output()
-        .expect("bash starts");
+        .expect("ruchy starts");
     assert!(out.status.success(), "{out:?}");
     let list = std::fs::read_to_string(dir.join("dataset/ruchy-source-corpus.jsonl"));
     let list = list.expect("the list of files");

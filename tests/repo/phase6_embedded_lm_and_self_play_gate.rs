@@ -3,7 +3,7 @@
 //! 2. 3 planted-bug falsifiers (negated grad, zeroed head grad, halved FFN grad) MUST fail.
 //! 3. Deterministic `.apr` SHA-256 pretraining & 1-byte tamper rejection.
 //! 4. Real two-binary `ruchy lm --self-play` over stdio JSON-RPC + RLVR oracle.
-//! 5. `scripts/export-hf-bundle.sh --self-test` passes.
+//! 5. `scripts/export-hf-bundle.ruchy --self-test` passes.
 
 use crate::four::bin;
 use ruchy::lm::model::{encode, TinyLm, CTX, D, FF, VOCAB};
@@ -194,8 +194,9 @@ fn phase6_pretrain_determinism_tamper_rejection_and_two_binary_self_play() {
     );
 
     // 5. Hugging Face export bundle --self-test
-    let hf = Command::new("bash")
-        .args(["scripts/export-hf-bundle.sh", "--self-test"])
+    let hf = Command::new(bin())
+        .args(["run", "scripts/export-hf-bundle.ruchy", "--", "--self-test"])
+        .env("RUCHY", bin())
         .output()
         .expect("hf self-test");
     assert!(
