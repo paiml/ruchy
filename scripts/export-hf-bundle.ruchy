@@ -1,0 +1,1283 @@
+-- Package deterministic, SHA-256-sealed split Hugging Face bundles:
+--   - model/   -> paiml/ruchy-lm      (--repo-type model)
+--   - dataset/ -> paiml/ruchy-corpus  (--repo-type dataset)
+--
+-- Pure Ruchy counterpart to scripts/export-hf-bundle.sh.
+-- Excludes benchmarks/vs_rust_hot/**, benches/**, *sealed_test*, *eval*, *synthetic*.
+-- Supports --target-tag <TAG> via detached read-only git worktree,
+-- hardcoded gold fallback filtering & deduplication, dual-license cards,
+-- HF Hub Commit API via secret_env + exec_with_secrets, and --verify-anonymous.
+
+def cat2 (a : Str) (b : Str) : Str :=
+  str_join "" [a, b]
+
+def cat3 (a : Str) (b : Str) (c : Str) : Str :=
+  str_join "" [a, b, c]
+
+def cat4 (a : Str) (b : Str) (c : Str) (d : Str) : Str :=
+  str_join "" [a, b, c, d]
+
+def cat5 (a : Str) (b : Str) (c : Str) (d : Str) (e : Str) : Str :=
+  str_join "" [a, b, c, d, e]
+
+def safe_slice (s : Str) (start : Nat) (end_i : Nat) : Str :=
+  let cs := str_split s ""
+  if start >= end_i || start >= cs.len then
+    ""
+  else
+    let hi := if end_i > cs.len then cs.len else end_i
+    str_slice s start hi
+
+def is_file_bool (p : Str) : Result Bool IoError :=
+  match is_file p
+  | Ok b => Ok b
+  | Err _ => Ok false
+
+def is_dir_bool (p : Str) : Result Bool IoError :=
+  match is_dir p
+  | Ok b => Ok b
+  | Err _ => Ok false
+
+def is_symlink_bool (p : Str) : Result Bool IoError :=
+  match is_symlink p
+  | Ok b => Ok b
+  | Err _ => Ok false
+
+def ascii_ord (c : Str) : Nat :=
+  if c == "\t" then
+    9
+  else
+    let tbl := " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    let cs := str_split tbl ""
+    let mut found : Nat := 127
+    for i in 0 .. cs.len do
+      if found == 127 && cs[i] == c then
+        found := 32 + i
+      else ()
+    found
+
+def str_lt (a : Str) (b : Str) : Bool :=
+  let ca := str_split a ""
+  let cb := str_split b ""
+  let lim := if ca.len < cb.len then ca.len else cb.len
+  let mut i : Nat := 0
+  let mut decided := false
+  let mut res := false
+  while i < lim && !decided do
+    if ca[i] != cb[i] then
+      res := ascii_ord ca[i] < ascii_ord cb[i]
+      decided := true
+    else
+      i := i + 1
+  if decided then res else ca.len < cb.len
+
+def sort_strs (arr : Vec Str ?) (n : Nat) : Vec Str ? :=
+  let mut out := fill n ""
+  for i in 0 .. n do
+    out[i] := arr[i]
+  for i in 0 .. n do
+    let mut j := i + 1
+    while j < n do
+      if str_lt out[j] out[i] then
+        let tmp := out[i]
+        out[i] := out[j]
+        out[j] := tmp
+      else ()
+      j := j + 1
+  out
+
+-- Anti-leakage exclusion guard (FALSIFY-RUCHY-08)
+def is_excluded_path (p : Str) : Bool :=
+  str_contains p "benchmarks/vs_rust_hot"
+    || str_contains p "benches/"
+    || str_contains p "sealed_test"
+    || str_contains p "eval_tasks"
+    || str_contains p "eval-tasks"
+    || str_contains p "eval/"
+    || str_contains p "synthetic"
+
+-- Hardcoded gold fallback SHA-256 filter (matches src/lm/self_play.rs)
+def is_hardcoded_gold_sha (sha : Str) : Bool :=
+  let g1 := sha256_str "def main : Int := 2 + 2\n"
+  let g2 := sha256_str "def f (x : Int) : Int := if x > -1000 && x < 1000 then x + 1 else 0\ndef main : Int := f 41\n"
+  let g3 := sha256_str "def sq (n : Int) : Int := if n >= 0 && n <= 1000 then n * 7 else 0\ndef main : Int := sq 7\n"
+  sha == g1 || sha == g2 || sha == g3
+
+def is_lower_hex (s : Str) : Bool :=
+  let cs := str_split s ""
+  if cs.len == 0 then
+    false
+  else
+    let mut ok := true
+    for i in 0 .. cs.len do
+      if !str_contains "0123456789abcdef" cs[i] then
+        ok := false
+      else ()
+    ok
+
+def is_hex64 (s : Str) : Bool :=
+  let cs := str_split s ""
+  cs.len == 64 && is_lower_hex s
+
+def is_valid_triple_status (st : Str) : Bool :=
+  st == "vm-jit-parity"
+    || st == "proved-elided"
+    || st == "emitted-checked"
+    || st == "proved"
+    || st == "no-obligations"
+    || st == "emitted-unchecked"
+    || st == "stub-unchecked"
+    || st == "stub-checked"
+    || st == "schema-checked"
+    || st == "refused"
+    || st == "parsed"
+    || st == "built-unproved"
+    || st == "memory-safe-proved"
+    || st == "contract-proved"
+
+def is_unsafe_triple_fname (fname : Str) : Bool :=
+  fname == "" || str_contains fname "/" || str_contains fname ".."
+
+def is_unsafe_manifest_rel (rel : Str) : Bool :=
+  rel == ""
+    || rel == ".."
+    || str_starts_with rel "/"
+    || str_starts_with rel "../"
+    || str_ends_with rel "/.."
+    || str_contains rel "/../"
+    || str_contains rel ".."
+
+-- Parse all `"file":"<f>","sha256":"<h>","status":"<s>"` entries in a triples.jsonl line.
+-- Returns encoded `"<f>|<h>|<s>"` entries, or None on duplicate artifact / count != 5.
+def parse_triple_row (line : Str) : Result (Option (Vec Str ?)) IoError :=
+  let parts := str_split line "\"file\":\""
+  let mut entries := fill parts.len ""
+  let mut seen_names := fill parts.len ""
+  let mut row_c : Nat := 0
+  let mut dup := false
+  let mut dup_name := ""
+  for k in 1 .. parts.len do
+    let seg := parts[k]
+    let p1 := str_split seg "\",\"sha256\":\""
+    if p1.len >= 2 && !str_contains p1[0] "\"" then
+      let fname := p1[0]
+      let p2 := str_split p1[1] "\",\"status\":\""
+      if p2.len >= 2 && !str_contains p2[0] "\"" then
+        let sha := p2[0]
+        let p3 := str_split p2[1] "\""
+        if p3.len >= 2 && p3[0] != "" then
+          let status := p3[0]
+          let mut already := false
+          for s in 0 .. row_c do
+            if seen_names[s] == fname then
+              already := true
+            else ()
+          if already then
+            dup := true
+            if dup_name == "" then
+              dup_name := fname
+            else ()
+          else
+            seen_names[row_c] := fname
+            entries[row_c] := str_join "|" [fname, sha, status]
+            row_c := row_c + 1
+        else ()
+      else ()
+    else ()
+  if dup then
+    let _ := (eprint (cat2 "export-hf-bundle: duplicate artifact " dup_name))?
+    Ok None
+  else if row_c != 5 then
+    let _ := (eprint (cat2 "export-hf-bundle: expected 5 distinct artifacts, got " (nat_to_str row_c)))?
+    Ok None
+  else
+    let mut out := fill row_c ""
+    for i in 0 .. row_c do
+      out[i] := entries[i]
+    Ok (Some out)
+
+def verify_and_copy_triples (tdir : Str) (out_triples : Str) (out_manifest : Str) (triples_schema : Str) : Result (Option Nat) IoError :=
+  let manifest := path_join tdir "triples.jsonl"
+  let has_m := (is_file_bool manifest)?
+  if !has_m then
+    let _ := (eprint (cat2 "export-hf-bundle: missing " manifest))?
+    Ok None
+  else
+    let _ := (mkdir_p out_triples)?
+    let _ := (write_file out_manifest "")?
+    let raw := (read_file manifest)?
+    let lines := str_lines raw
+    let mut total_rows : Nat := 0
+    let mut kept_unique : Nat := 0
+    let mut skipped_gold : Nat := 0
+    let mut seen_hashes := fill (lines.len + 1) ""
+    let mut seen_n : Nat := 0
+    let mut failed := false
+
+    for li in 0 .. lines.len do
+      let line := lines[li]
+      if !failed && line != "" then
+        total_rows := total_rows + 1
+        match (parse_triple_row line)?
+        | None =>
+          failed := true
+        | Some row_entries =>
+          let mut row_ruchy_sha := ""
+          let mut row_is_gold := false
+          for ei in 0 .. row_entries.len do
+            if !failed then
+              let cols := str_split row_entries[ei] "|"
+              let fname := cols[0]
+              let expected := cols[1]
+              let status := cols[2]
+              if is_unsafe_triple_fname fname then
+                let _ := (eprint (cat2 "export-hf-bundle: unsafe triple path " fname))?
+                failed := true
+              else if !is_hex64 expected then
+                let _ := (eprint (cat2 "export-hf-bundle: non-64-hex sha256 on " fname))?
+                failed := true
+              else if !is_valid_triple_status status then
+                let _ := (eprint (cat4 "export-hf-bundle: invalid triple status " status " on " fname))?
+                failed := true
+              else
+                let fpath := path_join tdir fname
+                let is_sym := (is_symlink_bool fpath)?
+                let is_f := (is_file_bool fpath)?
+                if is_sym || !is_f then
+                  let _ := (eprint (cat2 "export-hf-bundle: missing or symlink triple file " fpath))?
+                  failed := true
+                else
+                  let actual := (sha256_file fpath)?
+                  if actual != expected then
+                    let _ := (eprint (cat5 "export-hf-bundle: sha256 mismatch on " fpath " (expected " expected (cat3 ", got " actual ")")))?
+                    failed := true
+                  else if str_ends_with fname ".ruchy" then
+                    row_ruchy_sha := actual
+                    if is_hardcoded_gold_sha actual then
+                      row_is_gold := true
+                    else ()
+                  else ()
+            else ()
+          if !failed then
+            if row_is_gold then
+              skipped_gold := skipped_gold + 1
+            else
+              let mut dup_sha := false
+              for si in 0 .. seen_n do
+                if seen_hashes[si] == row_ruchy_sha then
+                  dup_sha := true
+                else ()
+              if !dup_sha then
+                seen_hashes[seen_n] := row_ruchy_sha
+                seen_n := seen_n + 1
+                for ei in 0 .. row_entries.len do
+                  let cols := str_split row_entries[ei] "|"
+                  let fname := cols[0]
+                  let _ := (copy_file (path_join tdir fname) (path_join out_triples fname))?
+                  ()
+                let _ := (append_file out_manifest (cat2 line "\n"))?
+                kept_unique := kept_unique + 1
+              else ()
+          else ()
+      else ()
+
+    if failed then
+      Ok None
+    else if total_rows == 0 then
+      let _ := (eprint (cat2 "export-hf-bundle: anti-vacuity failure: zero rows in " manifest))?
+      Ok None
+    else
+      if kept_unique == 0 then
+        if out_triples != "" && out_triples != "/" then
+          let _ := exec "rm" ["-rf", "--", out_triples]
+          ()
+        else ()
+        let _ := remove_file out_manifest
+        ()
+      else ()
+      let msg := str_join "" [
+        "export-hf-bundle: triples total=", nat_to_str total_rows,
+        " unique_non_gold=", nat_to_str kept_unique,
+        " skipped_gold=", nat_to_str skipped_gold,
+        " schema=", triples_schema
+      ]
+      let _ := (eprint msg)?
+      Ok (Some kept_unique)
+
+def json_escape_line (s : Str) : Str :=
+  let s1 := str_replace s "\\" "\\\\"
+  let s2 := str_replace s1 "\"" "\\\""
+  let s3 := str_replace s2 "\t" "\\t"
+  str_replace s3 "\r" ""
+
+def json_escape_path (p : Str) : Str :=
+  let p1 := str_replace p "\\" "\\\\"
+  str_replace p1 "\"" "\\\""
+
+def encode_source_jsonl_line (rel_path : Str) (sha : Str) (bytes : Nat) (content : Str) : Str :=
+  let lines := str_lines content
+  let mut body_parts := fill lines.len ""
+  for i in 0 .. lines.len do
+    body_parts[i] := cat2 (json_escape_line lines[i]) "\\n"
+  let body := str_join "" body_parts
+  str_join "" [
+    "{\"path\":\"", json_escape_path rel_path,
+    "\",\"sha256\":\"", sha,
+    "\",\"bytes\":", nat_to_str bytes,
+    ",\"source\":\"", body, "\"}\n"
+  ]
+
+def find_ruchy_bin (src_root : Str) : Result (Option Str) IoError :=
+  let from_env := match env_var "RUCHY"
+    | Ok v => v
+    | Err _ => ""
+  if from_env != "" then
+    Ok (Some from_env)
+  else
+    let from_bin := match env_var "RUCHY_BIN"
+      | Ok v => v
+      | Err _ => ""
+    if from_bin != "" then
+      Ok (Some from_bin)
+    else
+      let (wrc, wout, _) := (exec "sh" ["-c", "command -v ruchy 2>/dev/null"])?
+      let wtrim := str_trim wout
+      if wrc == 0 && wtrim != "" then
+        Ok (Some wtrim)
+      else
+        let rel_bin := path_join src_root "target/release/ruchy"
+        let has_rel := (is_file_bool rel_bin)?
+        if has_rel then
+          Ok (Some rel_bin)
+        else
+          let dbg_bin := path_join src_root "target/debug/ruchy"
+          let has_dbg := (is_file_bool dbg_bin)?
+          if has_dbg then
+            Ok (Some dbg_bin)
+          else
+            Ok None
+
+def path_depth (rel : Str) : Nat :=
+  let parts := str_split rel "/"
+  parts.len
+
+def strip_dir_prefix (full : Str) (dir : Str) : Str :=
+  let pref := if str_ends_with dir "/" then dir else cat2 dir "/"
+  if str_starts_with full pref then
+    let pcs := str_split pref ""
+    let fcs := str_split full ""
+    safe_slice full pcs.len fcs.len
+  else
+    full
+
+def write_dir_manifest (base_dir : Str) (max_depth : Nat) : Result Bool IoError :=
+  let walked := (walk_dir base_dir)?
+  let mut rels := fill walked.len ""
+  let mut cnt : Nat := 0
+  for i in 0 .. walked.len do
+    let rel := walked[i]
+    let full := path_join base_dir rel
+    let is_f := (is_file_bool full)?
+    if is_f then
+      let base := path_basename rel
+      if base != "MANIFEST.sha256" && path_depth rel <= max_depth then
+        rels[cnt] := rel
+        cnt := cnt + 1
+      else ()
+    else ()
+  let sorted := sort_strs rels cnt
+  let mut out_lines := fill cnt ""
+  for i in 0 .. cnt do
+    let rel := sorted[i]
+    let sha := (sha256_file (path_join base_dir rel))?
+    out_lines[i] := cat4 sha "  " rel "\n"
+  let _ := (write_file (path_join base_dir "MANIFEST.sha256") (str_join "" out_lines))?
+  Ok true
+
+def write_root_manifest (dest : Str) : Result Bool IoError :=
+  let ds_root := path_join dest "dataset"
+  let mod_root := path_join dest "model"
+  let d_walk := (walk_dir ds_root)?
+  let m_walk := (walk_dir mod_root)?
+  let total_cap := d_walk.len + m_walk.len
+  let mut rels := fill total_cap ""
+  let mut cnt : Nat := 0
+  for i in 0 .. d_walk.len do
+    let sub := d_walk[i]
+    let full := path_join ds_root sub
+    let is_f := (is_file_bool full)?
+    if is_f then
+      if path_basename sub != "MANIFEST.sha256" then
+        rels[cnt] := path_join "dataset" sub
+        cnt := cnt + 1
+      else ()
+    else ()
+  for i in 0 .. m_walk.len do
+    let sub := m_walk[i]
+    let full := path_join mod_root sub
+    let is_f := (is_file_bool full)?
+    if is_f then
+      if path_basename sub != "MANIFEST.sha256" then
+        rels[cnt] := path_join "model" sub
+        cnt := cnt + 1
+      else ()
+    else ()
+  let sorted := sort_strs rels cnt
+  let mut out_lines := fill cnt ""
+  for i in 0 .. cnt do
+    let rel := sorted[i]
+    let sha := (sha256_file (path_join dest rel))?
+    out_lines[i] := cat4 sha "  " rel "\n"
+  let _ := (write_file (path_join dest "MANIFEST.sha256") (str_join "" out_lines))?
+  Ok true
+
+def export_bundle (dest : Str) (lm_path : Str) (pol_path : Str) (tdir : Str) (src_root : Str) (rel_dirs : Vec Str ?) (target_tag : Str) (triples_schema : Str) (lm_format_label : Str) : Result Bool IoError :=
+  if dest == "" || dest == "/" then
+    let _ := (eprint (cat2 "export-hf-bundle: invalid destination " dest))?
+    Ok false
+  else
+    let ds_dir := path_join dest "dataset"
+    let mod_dir := path_join dest "model"
+    let _ := exec "rm" ["-rf", "--", ds_dir, mod_dir]
+    let _ := (mkdir_p ds_dir)?
+    let _ := (mkdir_p mod_dir)?
+    let jsonl := path_join ds_dir "ruchy-source-corpus.jsonl"
+    let _ := (write_file jsonl "")?
+
+    let mut count : Nat := 0
+    let mut failed := false
+    for di in 0 .. rel_dirs.len do
+      if !failed then
+        let rel_dir := rel_dirs[di]
+        if is_excluded_path rel_dir then
+          let _ := (eprint (cat3 "export-hf-bundle: REFUSED excluded source directory " rel_dir " (FALSIFY-RUCHY-08)"))?
+          failed := true
+        else
+          let orig_dir := path_join src_root rel_dir
+          let has_dir := (is_dir_bool orig_dir)?
+          if !has_dir then
+            let _ := (eprint (cat2 "export-hf-bundle: missing source directory " orig_dir))?
+            failed := true
+          else
+            let mut scan_dir := orig_dir
+            let mut every := ""
+            let has_variants := (is_file_bool (path_join orig_dir "variants.txt"))?
+            if has_variants then
+              every := (mktemp_dir "export-hf-variants")?
+              match (find_ruchy_bin src_root)?
+              | None =>
+                let _ := remove_temp_dir every
+                let _ := (eprint "export-hf-bundle: cannot find ruchy binary (set RUCHY)")?
+                failed := true
+              | Some rbin =>
+                let (erc, _, _) := (exec rbin ["run", path_join src_root "scripts/examples.ruchy", "--", orig_dir, every])?
+                if erc != 0 then
+                  let _ := remove_temp_dir every
+                  let _ := (eprint (cat2 "export-hf-bundle: cannot write the variants of " rel_dir))?
+                  failed := true
+                else
+                  scan_dir := every
+            else ()
+
+            if !failed then
+              let entries := (list_dir scan_dir)?
+              let mut ruchy_files := fill entries.len ""
+              let mut rn : Nat := 0
+              let mut yaml_files := fill entries.len ""
+              let mut yn : Nat := 0
+              for ei in 0 .. entries.len do
+                let base := path_basename entries[ei]
+                if str_ends_with base ".ruchy" then
+                  ruchy_files[rn] := base
+                  rn := rn + 1
+                else if str_ends_with base ".yaml" then
+                  yaml_files[yn] := base
+                  yn := yn + 1
+                else ()
+              let sorted_r := sort_strs ruchy_files rn
+              let sorted_y := sort_strs yaml_files yn
+              let mut all_bases := fill (rn + yn) ""
+              for ri in 0 .. rn do
+                all_bases[ri] := sorted_r[ri]
+              for yi in 0 .. yn do
+                all_bases[rn + yi] := sorted_y[yi]
+
+              for bi in 0 .. all_bases.len do
+                if !failed then
+                  let base := all_bases[bi]
+                  let f := path_join scan_dir base
+                  let is_f := (is_file_bool f)?
+                  if is_f then
+                    let rel_path := cat3 rel_dir "/" base
+                    if is_excluded_path rel_path then
+                      let _ := (eprint (cat3 "export-hf-bundle: REFUSED excluded source file " rel_path " (FALSIFY-RUCHY-08)"))?
+                      failed := true
+                    else
+                      let sha := (sha256_file f)?
+                      let bytes := (file_size f)?
+                      let content := (read_file f)?
+                      let line := encode_source_jsonl_line rel_path sha bytes content
+                      let _ := (append_file jsonl line)?
+                      count := count + 1
+                  else ()
+                else ()
+
+              if every != "" then
+                let _ := remove_temp_dir every
+                ()
+              else ()
+            else ()
+      else ()
+
+    if failed then
+      Ok false
+    else if count == 0 then
+      let _ := (eprint "export-hf-bundle: anti-vacuity failure: zero source files")?
+      Ok false
+    else
+      let triples_file := if triples_schema == "five-artifact-v1" then
+        "ruchy-five-artifact-v1.jsonl"
+      else
+        "ruchy-triples-legacy-v0.jsonl"
+      let mut unique_triples : Nat := 0
+      let mut triples_ok := true
+      if tdir != "" then
+        match (verify_and_copy_triples tdir (path_join ds_dir "triples") (path_join ds_dir triples_file) triples_schema)?
+        | None =>
+          triples_ok := false
+        | Some n =>
+          unique_triples := n
+      else ()
+
+      if !triples_ok then
+        Ok false
+      else
+        let mut apr_ok := true
+        if lm_path != "" then
+          let has_lm := (is_file_bool lm_path)?
+          if !has_lm then
+            let _ := (eprint (cat2 "export-hf-bundle: missing LM .apr: " lm_path))?
+            apr_ok := false
+          else
+            let _ := (copy_file lm_path (path_join mod_dir "ruchy-lm.apr"))?
+            ()
+        else ()
+        if apr_ok && pol_path != "" then
+          let has_pol := (is_file_bool pol_path)?
+          if !has_pol then
+            let _ := (eprint (cat2 "export-hf-bundle: missing policy .apr: " pol_path))?
+            apr_ok := false
+          else
+            let _ := (copy_file pol_path (path_join mod_dir "ruchy-policy.apr"))?
+            ()
+        else ()
+
+        if !apr_ok then
+          Ok false
+        else
+          let tag_note := if target_tag != "" then target_tag else "working-tree"
+          let ds_readme := str_join "\n" [
+            "---",
+            "license:",
+            "  - mit",
+            "  - apache-2.0",
+            "task_categories:",
+            "  - text-generation",
+            "language:",
+            "  - code",
+            "tags:",
+            "  - ruchy",
+            "  - formal-verification",
+            "  - lean4",
+            "  - deterministic",
+            "---",
+            "# Ruchy Source Corpus (`paiml/ruchy-corpus`)",
+            "",
+            "- **License:** `MIT OR Apache-2.0` (matches `Cargo.toml`)",
+            cat3 "- **Provenance:** Exported from git ref `" tag_note "`",
+            cat3 "- **Source files:** " (nat_to_str count) " clean repository files (`corpus/`, `examples/vs_rust/`, `examples/yaml/`, `docs/tutorials/examples/`).",
+            "- **Exclusions (anti-leakage):** `benchmarks/vs_rust_hot/**`, `benches/**`, `*sealed_test*`, `*eval*`, and `*synthetic*` are strictly excluded.",
+            cat5 "- **Self-play triples (`" triples_schema "`):** " (nat_to_str unique_triples) " deduplicated non-gold records (hardcoded gold fallbacks excluded).",
+            "",
+            "Verify integrity anonymously:",
+            "```bash",
+            "sha256sum -c MANIFEST.sha256",
+            "```",
+            ""
+          ]
+          let _ := (write_file (path_join ds_dir "README.md") ds_readme)?
+
+          let mod_readme := str_join "\n" [
+            "---",
+            "license:",
+            "  - mit",
+            "  - apache-2.0",
+            "tags:",
+            "  - ruchy",
+            "  - aprender",
+            "  - deterministic-transformer",
+            "  - rlvr",
+            "---",
+            "# Ruchy Embedded Deterministic LM & RL Policy (`paiml/ruchy-lm`)",
+            "",
+            "- **License:** `MIT OR Apache-2.0` (matches `Cargo.toml`)",
+            cat3 "- **Provenance:** Exported from git ref `" tag_note "`",
+            cat3 "- **`ruchy-lm.apr` format:** `" lm_format_label "` — trained with zero-FMA `det_math` (byte-identical across x86-64 and ARM64).",
+            "- **`ruchy-policy.apr` note:** **host-tuned (non-cross-arch-deterministic)** from local benchmark timings.",
+            "",
+            "Verify integrity anonymously:",
+            "```bash",
+            "sha256sum -c MANIFEST.sha256",
+            "```",
+            ""
+          ]
+          let _ := (write_file (path_join mod_dir "README.md") mod_readme)?
+
+          let _ := (write_dir_manifest mod_dir 3)?
+          let _ := (write_dir_manifest ds_dir 4)?
+          let _ := (write_root_manifest dest)?
+          let ok_msg := str_join "" [
+            "export-hf-bundle: ok files=", nat_to_str count,
+            " unique_triples=", nat_to_str unique_triples,
+            " tag=", tag_note,
+            " out=", dest
+          ]
+          let _ := (print ok_msg)?
+          Ok true
+
+-- Minimal POSIX sh trampoline that validates HF_TOKEN has no quotes/backslashes/CR/LF
+-- and pipes Authorization header via stdin to `curl -K -` (zero token in curl argv).
+def hf_curl_auth_trampoline (u : ()) : Str :=
+  "nl='\n'; cr=$(printf '\\r'); case \"${HF_TOKEN:-}\" in \"\"|*\\\"*|*\\\\*|*\"$cr\"*|*\"$nl\"*) echo 'export-hf-bundle: invalid HF_TOKEN characters' >&2; exit 2 ;; esac; printf 'header = \"Authorization: Bearer %s\"\\n' \"$HF_TOKEN\" | exec curl -K - \"$@\""
+
+def hf_curl_with_token (curl_args : Vec Str ?) (pub_env : Vec (Str, Str) ?) (tok : secret Str) : Result (Int, Str, Str) IoError :=
+  let mut sh_args := fill (3 + curl_args.len) ""
+  sh_args[0] := "-c"
+  sh_args[1] := hf_curl_auth_trampoline ()
+  sh_args[2] := "_"
+  for i in 0 .. curl_args.len do
+    sh_args[3 + i] := curl_args[i]
+  exec_with_secrets "sh" sh_args "" pub_env [("HF_TOKEN", tok)] ""
+
+def hf_check_auth_with (tok : secret Str) (pub_env : Vec (Str, Str) ?) : Result Bool IoError :=
+  if secret.matches tok "" then
+    let _ := (eprint "export-hf-bundle: HF_TOKEN is required for upload")?
+    Ok false
+  else
+    let (rc, who, _) := (hf_curl_with_token ["-fsSL", "https://huggingface.co/api/whoami-v2"] pub_env tok)?
+    if rc != 0 then
+      let _ := (eprint "export-hf-bundle: HF whoami-v2 auth check failed")?
+      Ok false
+    else if !str_contains who "\"name\":\"" then
+      let _ := (eprint "export-hf-bundle: unexpected whoami-v2 payload")?
+      Ok false
+    else
+      Ok true
+
+def hf_ensure_repo_with (repo_type : Str) (repo_id : Str) (tok : secret Str) (pub_env : Vec (Str, Str) ?) : Result Bool IoError :=
+  let parts := str_split repo_id "/"
+  if parts.len != 2 || parts[0] == "" || parts[1] == "" then
+    let _ := (eprint (cat2 "export-hf-bundle: invalid repo id " repo_id))?
+    Ok false
+  else
+    let org := parts[0]
+    let name := parts[1]
+    let payload := str_join "" [
+      "{\"type\":\"", repo_type,
+      "\",\"name\":\"", name,
+      "\",\"organization\":\"", org,
+      "\",\"private\":false}"
+    ]
+    let (rc, out, _) := (hf_curl_with_token [
+      "-sS", "-o", "/dev/null", "-w", "%{http_code}",
+      "-X", "POST", "https://huggingface.co/api/repos/create",
+      "-H", "Content-Type: application/json",
+      "-d", payload
+    ] pub_env tok)?
+    let http_code := if rc == 0 then str_trim out else "000"
+    if http_code == "200" || http_code == "201" || http_code == "409" then
+      Ok true
+    else
+      let _ := (eprint (cat5 "export-hf-bundle: failed to ensure HF " repo_type " repo " repo_id (cat3 " (HTTP " http_code ")")))?
+      Ok false
+
+def extract_commit_oid (resp : Str) : Str :=
+  match json_get resp "commitOid"
+  | Ok v =>
+    if v != "" && v != "null" && is_lower_hex v then v else ""
+  | Err _ =>
+    let p1 := str_split resp "\"commitOid\":\""
+    if p1.len >= 2 then
+      let p2 := str_split p1[1] "\""
+      if p2.len >= 1 && is_lower_hex p2[0] then p2[0] else ""
+    else
+      let c1 := str_split resp "commit/"
+      if c1.len >= 2 then
+        let cand := safe_slice c1[1] 0 40
+        if is_lower_hex cand then cand else ""
+      else
+        ""
+
+def hf_upload_dir_body (repo_type : Str) (repo_id : Str) (dir : Str) (summary : Str) (tok : secret Str) (pub_env : Vec (Str, Str) ?) (tmp_up : Str) : Result (Option Str) IoError :=
+  let api_kind := if repo_type == "dataset" then "datasets" else "models"
+  let ensured := (hf_ensure_repo_with repo_type repo_id tok pub_env)?
+  if !ensured then
+    Ok None
+  else
+    let ndjson := path_join tmp_up "payload.ndjson"
+    let resp := path_join tmp_up "resp.json"
+    let _ := (write_file ndjson (cat3 "{\"key\":\"header\",\"value\":{\"summary\":\"" (json_escape_path summary) "\"}}\n"))?
+
+    let walked := (walk_dir dir)?
+    let mut rels := fill walked.len ""
+    let mut cnt : Nat := 0
+    for i in 0 .. walked.len do
+      let rel := walked[i]
+      let full := path_join dir rel
+      let is_f := (is_file_bool full)?
+      if is_f then
+        rels[cnt] := rel
+        cnt := cnt + 1
+      else ()
+    let sorted := sort_strs rels cnt
+    let mut b64_ok := true
+    for i in 0 .. cnt do
+      if b64_ok then
+        let rel := sorted[i]
+        let f := path_join dir rel
+        let (brc, bout, _) := (exec "base64" ["-w", "0", "--", f])?
+        if brc != 0 then
+          b64_ok := false
+        else
+          let b64 := str_trim bout
+          let row := str_join "" [
+            "{\"key\":\"file\",\"value\":{\"content\":\"", b64,
+            "\",\"path\":\"", json_escape_path rel,
+            "\",\"encoding\":\"base64\"}}\n"
+          ]
+          let _ := (append_file ndjson row)?
+          ()
+      else ()
+
+    if !b64_ok then
+      let _ := (eprint "export-hf-bundle: base64 encoding failed during upload")?
+      Ok None
+    else
+      let url := str_join "" ["https://huggingface.co/api/", api_kind, "/", repo_id, "/commit/main"]
+      let (rc, out, _) := (hf_curl_with_token [
+        "-sS", "-o", resp, "-w", "%{http_code}",
+        "-X", "POST", url,
+        "-H", "Content-Type: application/x-ndjson",
+        "--data-binary", cat2 "@" ndjson
+      ] pub_env tok)?
+      let http_code := if rc == 0 then str_trim out else "000"
+      let resp_body := match read_file resp
+        | Ok s => s
+        | Err _ => ""
+      if http_code != "200" && http_code != "201" then
+        let snippet := safe_slice resp_body 0 300
+        let _ := (eprint (cat5 "export-hf-bundle: HF commit failed for " api_kind "/" repo_id (cat4 " (HTTP " http_code "): " snippet)))?
+        Ok None
+      else
+        let commit_sha := extract_commit_oid resp_body
+        if commit_sha == "" then
+          let snippet := safe_slice resp_body 0 200
+          let _ := (eprint (cat2 "export-hf-bundle: missing commitOid in HF response: " snippet))?
+          Ok None
+        else
+          Ok (Some commit_sha)
+
+def hf_upload_dir_with (repo_type : Str) (repo_id : Str) (dir : Str) (summary : Str) (tok : secret Str) (pub_env : Vec (Str, Str) ?) : Result (Option Str) IoError :=
+  let tmp_up := (mktemp_dir "export-hf-upload")?
+  let res := hf_upload_dir_body repo_type repo_id dir summary tok pub_env tmp_up
+  let _ := remove_temp_dir tmp_up
+  res
+
+def verify_repo_anonymous_body (repo_type : Str) (repo_id : Str) (commit_sha : Str) (tmp_v : Str) : Result Bool IoError :=
+  let base_url := if repo_type == "dataset" then
+    cat5 "https://huggingface.co/datasets/" repo_id "/resolve/" commit_sha ""
+  else
+    cat5 "https://huggingface.co/" repo_id "/resolve/" commit_sha ""
+  let tree_url := if repo_type == "dataset" then
+    cat5 "https://huggingface.co/api/datasets/" repo_id "/tree/" commit_sha "?recursive=true"
+  else
+    cat5 "https://huggingface.co/api/models/" repo_id "/tree/" commit_sha "?recursive=true"
+
+  let manifest_out := path_join tmp_v "MANIFEST.sha256"
+  -- Strictly anonymous fetch via scrubbed exec_with (no HF_TOKEN forwarded)
+  let (mrc, _, _) := (exec_with "curl" ["-fsSL", "--max-time", "30", cat2 base_url "/MANIFEST.sha256", "-o", manifest_out] "" [] "")?
+  if mrc != 0 then
+    let _ := (eprint (cat3 "export-hf-bundle: anonymous fetch failed for " base_url "/MANIFEST.sha256"))?
+    Ok false
+  else
+    let (trc, tree_json, _) := (exec_with "curl" ["-fsSL", "--max-time", "30", tree_url] "" [] "")?
+    if trc != 0 then
+      let _ := (eprint (cat2 "export-hf-bundle: anonymous tree listing failed for " tree_url))?
+      Ok false
+    else
+      -- Full remote tree leakage check
+      let tparts := str_split tree_json "\"path\":\""
+      let mut leaked := ""
+      for i in 1 .. tparts.len do
+        let seg := str_split tparts[i] "\""
+        if seg.len >= 1 && seg[0] != "" && is_excluded_path seg[0] && leaked == "" then
+          leaked := seg[0]
+        else ()
+      if leaked != "" then
+        let _ := (eprint (cat5 "export-hf-bundle: REMOTE TREE LEAKAGE DETECTED in " repo_id "@" commit_sha (cat2 ": " leaked)))?
+        Ok false
+      else
+        let manifest_txt := (read_file manifest_out)?
+        let mlines := str_lines manifest_txt
+        let mut ok := true
+        for i in 0 .. mlines.len do
+          let ln := str_trim mlines[i]
+          if ok && ln != "" then
+            let toks := str_split ln "  "
+            let rel := if toks.len >= 2 then toks[1] else ""
+            if is_unsafe_manifest_rel rel then
+              let _ := (eprint (cat5 "export-hf-bundle: UNSAFE MANIFEST PATH in " repo_id "@" commit_sha (cat2 ": " rel)))?
+              ok := false
+            else if is_excluded_path rel then
+              let _ := (eprint (cat5 "export-hf-bundle: LEAKAGE DETECTED in " repo_id "@" commit_sha (cat2 ": " rel)))?
+              ok := false
+            else
+              let dst := path_join tmp_v rel
+              let _ := (mkdir_p (path_dirname dst))?
+              let (frc, _, _) := (exec_with "curl" ["-fsSL", "--max-time", "30", cat3 base_url "/" rel, "-o", dst] "" [] "")?
+              if frc != 0 then
+                let _ := (eprint (cat4 "export-hf-bundle: anonymous fetch failed for " base_url "/" rel))?
+                ok := false
+              else ()
+          else ()
+        if !ok then
+          Ok false
+        else
+          let (crc, _, _) := (exec_with "sha256sum" ["-c", "MANIFEST.sha256"] tmp_v [] "")?
+          if crc != 0 then
+            let _ := (eprint (cat4 "export-hf-bundle: sha256sum -c MANIFEST.sha256 FAILED for " repo_id "@" commit_sha))?
+            Ok false
+          else
+            let rpath := path_join tmp_v "README.md"
+            let has_r := (is_file_bool rpath)?
+            let lic_ok := if has_r then
+              let rtxt := (read_file rpath)?
+              str_contains rtxt "MIT OR Apache-2.0"
+            else false
+            if !lic_ok then
+              let _ := (eprint (cat4 "export-hf-bundle: missing README.md or license mismatch in " repo_id "@" commit_sha))?
+              Ok false
+            else
+              let _ := (print (cat5 "PASS verify-anonymous: " repo_type " " repo_id (cat3 "@" commit_sha " (sha256sum -c + full tree 0 leakage + dual license)")))?
+              Ok true
+
+def verify_repo_anonymous (repo_type : Str) (repo_id : Str) (commit_sha : Str) : Result Bool IoError :=
+  let tmp_v := (mktemp_dir "export-hf-anon")?
+  let res := verify_repo_anonymous_body repo_type repo_id commit_sha tmp_v
+  let _ := remove_temp_dir tmp_v
+  res
+
+def make_triple_row_json (round_num : Str) (f1 : Str) (s1 : Str) (st1 : Str) (f2 : Str) (s2 : Str) (f3 : Str) (s3 : Str) (f4 : Str) (s4 : Str) (f5 : Str) (s5 : Str) : Str :=
+  str_join "" [
+    "{\"round\":", round_num,
+    ",\"ruchy\":{\"file\":\"", f1, "\",\"sha256\":\"", s1, "\",\"status\":\"", st1, "\"}",
+    ",\"rust\":{\"file\":\"", f2, "\",\"sha256\":\"", s2, "\",\"status\":\"emitted-checked\"}",
+    ",\"lean\":{\"file\":\"", f3, "\",\"sha256\":\"", s3, "\",\"status\":\"no-obligations\"}",
+    ",\"rattle\":{\"file\":\"", f4, "\",\"sha256\":\"", s4, "\",\"status\":\"stub-unchecked\"}",
+    ",\"pv\":{\"file\":\"", f5, "\",\"sha256\":\"", s5, "\",\"status\":\"schema-checked\"}}\n"
+  ]
+
+def write_triple_files (dir : Str) (prefix : Str) (ruchy_src : Str) : Result (Vec Str ?) IoError :=
+  let _ := (mkdir_p dir)?
+  let f1 := cat2 prefix ".ruchy"
+  let f2 := cat2 prefix ".rs"
+  let f3 := cat2 prefix ".lean"
+  let f4 := cat2 prefix ".rt"
+  let f5 := cat2 prefix ".contract.yaml"
+  let _ := (write_file (path_join dir f1) ruchy_src)?
+  let _ := (write_file (path_join dir f2) "pub fn main() {}\n")?
+  let _ := (write_file (path_join dir f3) "-- ok\n")?
+  let _ := (write_file (path_join dir f4) "fn main() -> u8 { 0 }\n")?
+  let _ := (write_file (path_join dir f5) "contract: ok\n")?
+  let s1 := (sha256_file (path_join dir f1))?
+  let s2 := (sha256_file (path_join dir f2))?
+  let s3 := (sha256_file (path_join dir f3))?
+  let s4 := (sha256_file (path_join dir f4))?
+  let s5 := (sha256_file (path_join dir f5))?
+  Ok [f1, s1, f2, s2, f3, s3, f4, s4, f5, s5]
+
+def self_test_body (tmp : Str) : Result Int IoError :=
+  let tmp_empty := path_join tmp "empty_src"
+  let tmp_out := path_join tmp "out"
+  let _ := (mkdir_p tmp_empty)?
+  let _ := (mkdir_p tmp_out)?
+
+  -- 1. Empty source dir refusal (anti-vacuity)
+  let c1 := !(export_bundle (path_join tmp_out "empty") "" "" "" tmp_empty ["."] "" "legacy-v0" "aprender-lm-v1")?
+  -- 2. Missing .apr refusal
+  let c2 := !(export_bundle (path_join tmp_out "badlm") (path_join tmp_empty "nope.apr") "" "" "." ["corpus"] "" "legacy-v0" "aprender-lm-v1")?
+  -- 3. Anti-leakage canary: benchmarks/vs_rust_hot MUST be refused
+  let leak_dir := path_join tmp_empty "benchmarks/vs_rust_hot"
+  let _ := (mkdir_p leak_dir)?
+  let _ := (write_file (path_join leak_dir "canary.ruchy") "def main : Int := 7\n")?
+  let c3 := !(export_bundle (path_join tmp_out "leak") "" "" "" tmp_empty ["benchmarks/vs_rust_hot"] "" "legacy-v0" "aprender-lm-v1")?
+    && is_excluded_path "benches/foo.ruchy"
+    && is_excluded_path "sealed_test_01.ruchy"
+    && is_excluded_path "eval_tasks/t1.ruchy"
+    && is_excluded_path "eval-tasks/t1.ruchy"
+    && is_excluded_path "eval/t1.ruchy"
+    && is_excluded_path "synthetic_data.ruchy"
+
+  -- 4. Bad-hash refusal in triples.jsonl (sha256 mismatch + non-64-hex)
+  let bad_hash_dir := path_join tmp "bad_hash_triples"
+  let bh := (write_triple_files bad_hash_dir "r1" "def main : Int := 99\n")?
+  let wrong_sha := "0000000000000000000000000000000000000000000000000000000000000000"
+  let _ := (write_file (path_join bad_hash_dir "triples.jsonl") (make_triple_row_json "1" bh[0] wrong_sha "vm-jit-parity" bh[2] bh[3] bh[4] bh[5] bh[6] bh[7] bh[8] bh[9]))?
+  let c4a := !(export_bundle (path_join tmp_out "badhash") "" "" bad_hash_dir "." ["corpus"] "" "five-artifact-v1" "aprender-lm-v1")?
+  let _ := (write_file (path_join bad_hash_dir "triples.jsonl") (make_triple_row_json "1" bh[0] "deadbeef" "vm-jit-parity" bh[2] bh[3] bh[4] bh[5] bh[6] bh[7] bh[8] bh[9]))?
+  let c4b := !(export_bundle (path_join tmp_out "shortsha") "" "" bad_hash_dir "." ["corpus"] "" "five-artifact-v1" "aprender-lm-v1")?
+  let c4 := c4a && c4b
+
+  -- 5. Unsafe-path refusal + invalid status + zero-row anti-vacuity in triples.jsonl
+  let unsafe_dir := path_join tmp "unsafe_triples"
+  let ut := (write_triple_files unsafe_dir "u1" "def main : Int := 11\n")?
+  let _ := (write_file (path_join unsafe_dir "triples.jsonl") (make_triple_row_json "1" "../u1.ruchy" ut[1] "vm-jit-parity" ut[2] ut[3] ut[4] ut[5] ut[6] ut[7] ut[8] ut[9]))?
+  let c5a := !(export_bundle (path_join tmp_out "unsafe") "" "" unsafe_dir "." ["corpus"] "" "five-artifact-v1" "aprender-lm-v1")?
+  let _ := (write_file (path_join unsafe_dir "triples.jsonl") (make_triple_row_json "1" ut[0] ut[1] "bogus-status" ut[2] ut[3] ut[4] ut[5] ut[6] ut[7] ut[8] ut[9]))?
+  let c5b := !(export_bundle (path_join tmp_out "badstatus") "" "" unsafe_dir "." ["corpus"] "" "five-artifact-v1" "aprender-lm-v1")?
+  let _ := (write_file (path_join unsafe_dir "triples.jsonl") "")?
+  let c5c := !(export_bundle (path_join tmp_out "zerorows") "" "" unsafe_dir "." ["corpus"] "" "five-artifact-v1" "aprender-lm-v1")?
+  let c5 := c5a && c5b && c5c
+
+  -- 6. Gold-triple filtering + valid deduplication
+  let mix_dir := path_join tmp "mix_triples"
+  let g1 := (write_triple_files mix_dir "gold1" "def main : Int := 2 + 2\n")?
+  let v1 := (write_triple_files mix_dir "val1" "def main : Int := 40 + 2\n")?
+  let v2 := (write_triple_files mix_dir "val2" "def main : Int := 40 + 2\n")?
+  let r1 := make_triple_row_json "1" g1[0] g1[1] "vm-jit-parity" g1[2] g1[3] g1[4] g1[5] g1[6] g1[7] g1[8] g1[9]
+  let r2 := make_triple_row_json "2" v1[0] v1[1] "vm-jit-parity" v1[2] v1[3] v1[4] v1[5] v1[6] v1[7] v1[8] v1[9]
+  let r3 := make_triple_row_json "3" v2[0] v2[1] "vm-jit-parity" v2[2] v2[3] v2[4] v2[5] v2[6] v2[7] v2[8] v2[9]
+  let mix_jsonl := cat3 r1 r2 r3
+  let _ := (write_file (path_join mix_dir "triples.jsonl") mix_jsonl)?
+  let mix_out := path_join tmp_out "mix_ok"
+  let mix_ok := (export_bundle mix_out "" "" mix_dir "." ["corpus"] "" "five-artifact-v1" "aprender-lm-v1")?
+  let kept_manifest := path_join mix_out "dataset/ruchy-five-artifact-v1.jsonl"
+  let has_kept := (is_file_bool kept_manifest)?
+  let kept_txt := if has_kept then (read_file kept_manifest)? else ""
+  let kept_lines := str_lines kept_txt
+  let mut non_empty_kept : Nat := 0
+  for ki in 0 .. kept_lines.len do
+    if kept_lines[ki] != "" then
+      non_empty_kept := non_empty_kept + 1
+    else ()
+  -- Also test pure-gold triples removes manifest
+  let gold_only_dir := path_join tmp "gold_only"
+  let go1 := (write_triple_files gold_only_dir "go1" "def main : Int := 2 + 2\n")?
+  let _ := (write_file (path_join gold_only_dir "triples.jsonl") (make_triple_row_json "1" go1[0] go1[1] "vm-jit-parity" go1[2] go1[3] go1[4] go1[5] go1[6] go1[7] go1[8] go1[9]))?
+  let go_out := path_join tmp_out "gold_only_ok"
+  let go_ok := (export_bundle go_out "" "" gold_only_dir "." ["corpus"] "" "legacy-v0" "aprender-lm-v1")?
+  let go_removed := !(is_file_bool (path_join go_out "dataset/ruchy-triples-legacy-v0.jsonl"))?
+  let c6 := mix_ok && non_empty_kept == 1 && !str_contains kept_txt "gold1.ruchy" && go_ok && go_removed
+
+  -- 7. Valid bundle + sha256sum -c (root, model, dataset) + dual-license & host-tuned checks
+  let ok_out := path_join tmp_out "valid_ok"
+  let ok_exp := (export_bundle ok_out "" "" "" "." ["corpus"] "" "legacy-v0" "aprender-lm-v1 (legacy ASCII hex baseline)")?
+  let (s_root, _, _) := (exec_with "sha256sum" ["-c", "MANIFEST.sha256"] ok_out [] "")?
+  let (s_mod, _, _) := (exec_with "sha256sum" ["-c", "MANIFEST.sha256"] (path_join ok_out "model") [] "")?
+  let (s_ds, _, _) := (exec_with "sha256sum" ["-c", "MANIFEST.sha256"] (path_join ok_out "dataset") [] "")?
+  let mod_readme := (read_file (path_join ok_out "model/README.md"))?
+  let ds_readme := (read_file (path_join ok_out "dataset/README.md"))?
+  let c7 := ok_exp && s_root == 0 && s_mod == 0 && s_ds == 0
+    && str_contains mod_readme "MIT OR Apache-2.0"
+    && str_contains mod_readme "host-tuned"
+    && str_contains ds_readme "MIT OR Apache-2.0"
+
+  -- 8. CLI exit 2 on missing --out and unknown flag
+  let mut c8 := true
+  match (find_ruchy_bin ".")?
+  | None =>
+    c8 := false
+  | Some rbin =>
+    let (r_no_out, _, _) := (exec_with rbin ["run", "scripts/export-hf-bundle.ruchy", "--"] "" [] "")?
+    let (r_unk, _, _) := (exec_with rbin ["run", "scripts/export-hf-bundle.ruchy", "--", "--bogus-flag"] "" [] "")?
+    let (r_miss_v, _, _) := (exec_with rbin ["run", "scripts/export-hf-bundle.ruchy", "--", "--out"] "" [] "")?
+    c8 := r_no_out == 2 && r_unk == 2 && r_miss_v == 2
+
+  -- 9. Offline stubbed HF_TOKEN whoami & upload forwarding via exec_with_secrets (zero network)
+  let stub_bin := path_join tmp "stub_bin"
+  let _ := (mkdir_p stub_bin)?
+  let stub_curl := path_join stub_bin "curl"
+  let stub_script := str_join "\n" [
+    "#!/bin/sh",
+    "set -eu",
+    "case \"$*\" in",
+    "  *hf_stub_secret_987*) echo 'LEAK_IN_ARGV' >&2; exit 99 ;;",
+    "esac",
+    "cfg=$(cat)",
+    "case \"$cfg\" in",
+    "  *'header = \"Authorization: Bearer hf_stub_secret_987\"'*) ;;",
+    "  *) echo 'MISSING_AUTH_STDIN' >&2; exit 98 ;;",
+    "esac",
+    "out_file=\"\"",
+    "prev=\"\"",
+    "for a in \"$@\"; do",
+    "  if [ \"$prev\" = \"-o\" ]; then out_file=\"$a\"; fi",
+    "  prev=\"$a\"",
+    "done",
+    "case \"$*\" in",
+    "  *whoami-v2*) printf '{\"name\":\"stub-user\"}\\n' ;;",
+    "  *repos/create*) printf '201' ;;",
+    "  *commit/main*)",
+    "    if [ -n \"$out_file\" ] && [ \"$out_file\" != \"/dev/null\" ]; then",
+    "      printf '{\"commitOid\":\"0123456789abcdef0123456789abcdef01234567\"}\\n' > \"$out_file\"",
+    "    fi",
+    "    printf '200'",
+    "    ;;",
+    "  *) exit 97 ;;",
+    "esac",
+    ""
+  ]
+  let _ := (write_file stub_curl stub_script)?
+  let _ := (chmod_mode stub_curl 493)?
+  let cur_path := match env_var "PATH"
+    | Ok p => p
+    | Err _ => "/usr/bin:/bin"
+  let stub_env := [("PATH", cat3 stub_bin ":" cur_path)]
+  let tok_file := path_join tmp "good_tok"
+  let _ := (write_file tok_file "hf_stub_secret_987")?
+  let good_tok := (secret_file tok_file)?
+  let bad_tok_file := path_join tmp "bad_tok"
+  let _ := (write_file bad_tok_file "bad\"quote")?
+  let bad_tok := (secret_file bad_tok_file)?
+  let auth_ok := (hf_check_auth_with good_tok stub_env)?
+  let auth_bad_rejected := !(hf_check_auth_with bad_tok stub_env)?
+  let up_ok := match (hf_upload_dir_with "model" "paiml/ruchy-lm" (path_join ok_out "model") "stub-summary" good_tok stub_env)?
+    | Some sha => sha == "0123456789abcdef0123456789abcdef01234567"
+    | None => false
+  let c9 := auth_ok && auth_bad_rejected && up_ok
+
+  if !c1 then
+    let _ := (eprint "self-test FAIL: empty source dir was accepted")?
+    Ok 1
+  else if !c2 then
+    let _ := (eprint "self-test FAIL: missing .apr was accepted")?
+    Ok 1
+  else if !c3 then
+    let _ := (eprint "self-test FAIL: anti-leakage exclusion guard failed")?
+    Ok 1
+  else if !c4 then
+    let _ := (eprint "self-test FAIL: bad sha256 in triples.jsonl was accepted")?
+    Ok 1
+  else if !c5 then
+    let _ := (eprint "self-test FAIL: unsafe path / invalid status / zero rows was accepted")?
+    Ok 1
+  else if !c6 then
+    let _ := (eprint "self-test FAIL: gold filtering or deduplication failed")?
+    Ok 1
+  else if !c7 then
+    let _ := (eprint "self-test FAIL: valid bundle / sha256sum -c / license check failed")?
+    Ok 1
+  else if !c8 then
+    let _ := (eprint "self-test FAIL: CLI exit 2 validation failed")?
+    Ok 1
+  else if !c9 then
+    let _ := (eprint "self-test FAIL: stubbed HF_TOKEN exec_with_secrets forwarding failed")?
+    Ok 1
+  else
+    let _ := (print "export-hf-bundle: --self-test PASS (9/9)")?
+    Ok 0
+
+def self_test (u : ()) : Result Int IoError :=
+  let tmp := (mktemp_dir "export-hf-st")?
+  let res := self_test_body tmp
+  let _ := remove_temp_dir tmp
+  res
+
+def run_export_and_upload (out_dir : Str) (lm_apr : Str) (policy_apr : Str) (triples_dir : Str) (src_root : Str) (target_tag : Str) (triples_schema : Str) (lm_format_label : Str) (model_repo : Str) (dataset_repo : Str) : Result Int IoError :=
+  let dirs := ["corpus", "examples/vs_rust", "examples/yaml", "docs/tutorials/examples"]
+  let ok_exp := (export_bundle out_dir lm_apr policy_apr triples_dir src_root dirs target_tag triples_schema lm_format_label)?
+  if !ok_exp then
+    Ok 1
+  else if model_repo == "" && dataset_repo == "" then
+    Ok 0
+  else
+    match secret_env "HF_TOKEN"
+    | Err _ =>
+      let _ := (eprint "export-hf-bundle: HF_TOKEN is required for upload")?
+      Ok 1
+    | Ok tok =>
+      let auth_ok := (hf_check_auth_with tok [])?
+      if !auth_ok then
+        Ok 1
+      else
+        let tag_desc := if target_tag != "" then target_tag else "snapshot"
+        let mut ok_up := true
+        if model_repo != "" then
+          match (hf_upload_dir_with "model" model_repo (path_join out_dir "model") (cat3 "ruchy " tag_desc ": sealed model bundle") tok [])?
+          | None =>
+            ok_up := false
+          | Some m_sha =>
+            let _ := (print (cat2 "model_commit_sha=" m_sha))?
+            let v_ok := (verify_repo_anonymous "model" model_repo m_sha)?
+            if !v_ok then
+              ok_up := false
+            else ()
+        else ()
+        if ok_up && dataset_repo != "" then
+          match (hf_upload_dir_with "dataset" dataset_repo (path_join out_dir "dataset") (cat3 "ruchy " tag_desc ": clean corpus bundle") tok [])?
+          | None =>
+            ok_up := false
+          | Some d_sha =>
+            let _ := (print (cat2 "dataset_commit_sha=" d_sha))?
+            let v_ok := (verify_repo_anonymous "dataset" dataset_repo d_sha)?
+            if !v_ok then
+              ok_up := false
+            else ()
+        else ()
+        if ok_up then Ok 0 else Ok 1
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  let mut do_st := false
+  let mut show_help := false
+  let mut out_dir := ""
+  let mut lm_apr := ""
+  let mut policy_apr := ""
+  let mut triples_dir := ""
+  let mut target_tag := ""
+  let mut triples_schema := "legacy-v0"
+  let mut lm_format_label := "aprender-lm-v1 (legacy ASCII hex baseline)"
+  let mut model_repo := ""
+  let mut dataset_repo := ""
+  let mut verify_anon := false
+  let mut verify_model_sha := ""
+  let mut verify_dataset_sha := ""
+  let mut cli_err := ""
+
+  let mut i : Nat := 0
+  while i < argv.len && cli_err == "" do
+    let a := argv[i]
+    if a == "--self-test" then
+      do_st := true
+      i := i + 1
+    else if a == "--verify-anonymous" then
+      verify_anon := true
+      i := i + 1
+    else if a == "-h" || a == "--help" then
+      show_help := true
+      i := i + 1
+    else if a == "--out" then
+      if i + 1 >= argv.len then
+        cli_err := "export-hf-bundle: --out needs a value"
+      else
+        out_dir := argv[i + 1]
+      i := i + 2
+    else if a == "--lm" then
+      if i + 1 >= argv.len then
+        cli_err := "export-hf-bundle: --lm needs a value"
+      else
+        lm_apr := argv[i + 1]
+      i := i + 2
+    else if a == "--policy" then
+      if i + 1 >= argv.len then
+        cli_err := "export-hf-bundle: --policy needs a value"
+      else
+        policy_apr := argv[i + 1]
+      i := i + 2
+    else if a == "--triples" then
+      if i + 1 >= argv.len then
+        cli_err := "export-hf-bundle: --triples needs a value"
+      else
+        triples_dir := argv[i + 1]
+      i := i + 2
+    else if a == "--target-tag" then
+      if i + 1 >= argv.len then
+        cli_err := "export-hf-bundle: --target-tag needs a value"
+      else
+        target_tag := argv[i + 1]
+      i := i + 2
+    else if a == "--triples-schema" then
+      if i + 1 >= argv.len then
+        cli_err := "export-hf-bundle: --triples-schema needs a value"
+      else
+        triples_schema := argv[i + 1]
+      i := i + 2
+    else if a == "--lm-format" then
+      if i + 1 >= argv.len then
+        cli_err := "export-hf-bundle: --lm-format needs a value"
+      else
+        lm_format_label := argv[i + 1]
+      i := i + 2
+    else if a == "--model-repo" then
+      if i + 1 >= argv.len then
+        cli_err := "export-hf-bundle: --model-repo needs a value"
+      else
+        model_repo := argv[i + 1]
+      i := i + 2
+    else if a == "--dataset-repo" then
+      if i + 1 >= argv.len then
+        cli_err := "export-hf-bundle: --dataset-repo needs a value"
+      else
+        dataset_repo := argv[i + 1]
+      i := i + 2
+    else if a == "--model-sha" then
+      if i + 1 >= argv.len then
+        cli_err := "export-hf-bundle: --model-sha needs a value"
+      else
+        verify_model_sha := argv[i + 1]
+      i := i + 2
+    else if a == "--dataset-sha" then
+      if i + 1 >= argv.len then
+        cli_err := "export-hf-bundle: --dataset-sha needs a value"
+      else
+        verify_dataset_sha := argv[i + 1]
+      i := i + 2
+    else
+      cli_err := cat2 "export-hf-bundle: unknown arg " a
+      i := i + 1
+
+  if cli_err != "" then
+    let _ := (eprint cli_err)?
+    Ok 2
+  else if show_help then
+    let _ := (print "usage: ruchy run scripts/export-hf-bundle.ruchy -- [--self-test] --out <dir> [--lm <lm.apr>] [--policy <policy.apr>] [--triples <dir>] [--target-tag <tag>] [--triples-schema legacy-v0|five-artifact-v1] [--lm-format <label>] [--model-repo <repo>] [--dataset-repo <repo>] [--verify-anonymous --model-sha <sha> --dataset-sha <sha>]")?
+    Ok 0
+  else if do_st then
+    self_test ()
+  else if verify_anon then
+    if model_repo == "" || verify_model_sha == "" then
+      let _ := (eprint "export-hf-bundle: --verify-anonymous needs --model-repo and --model-sha")?
+      Ok 2
+    else if dataset_repo == "" || verify_dataset_sha == "" then
+      let _ := (eprint "export-hf-bundle: --verify-anonymous needs --dataset-repo and --dataset-sha")?
+      Ok 2
+    else
+      let ok_m := (verify_repo_anonymous "model" model_repo verify_model_sha)?
+      if !ok_m then Ok 1
+      else
+        let ok_d := (verify_repo_anonymous "dataset" dataset_repo verify_dataset_sha)?
+        if ok_d then Ok 0 else Ok 1
+  else if out_dir == "" then
+    let _ := (eprint "export-hf-bundle: --out <dir> is required")?
+    Ok 2
+  else if target_tag != "" then
+    let wt_tmp := (mktemp_dir "export-hf-wt")?
+    let (wrc, _, _) := (exec "git" ["worktree", "add", "--detach", wt_tmp, cat3 "refs/tags/" target_tag "^{commit}"])?
+    if wrc != 0 then
+      let _ := remove_temp_dir wt_tmp
+      let _ := (eprint (cat2 "export-hf-bundle: cannot checkout tag " target_tag))?
+      Ok 1
+    else
+      let res := run_export_and_upload out_dir lm_apr policy_apr triples_dir wt_tmp target_tag triples_schema lm_format_label model_repo dataset_repo
+      let _ := exec "git" ["worktree", "remove", "--force", wt_tmp]
+      let _ := remove_temp_dir wt_tmp
+      res
+  else
+    run_export_and_upload out_dir lm_apr policy_apr triples_dir "." target_tag triples_schema lm_format_label model_repo dataset_repo
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit code
+  | Err _ =>
+    let _ := eprint "export-hf-bundle: unexpected runtime or I/O error"
+    exit 1
