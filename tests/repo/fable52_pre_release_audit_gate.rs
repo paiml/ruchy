@@ -67,8 +67,8 @@ fn fable52_p2_7_step_sgd_rejects_nan_and_overflow_gradients() {
 
 #[test]
 fn fable52_hf_export_missing_arg_exits_2_not_unbound() {
-    let out = Command::new("bash")
-        .args(["scripts/export-hf-bundle.sh", "--out"])
+    let out = Command::new(env!("CARGO_BIN_EXE_ruchy"))
+        .args(["run", "scripts/export-hf-bundle.ruchy", "--", "--out"])
         .output()
         .expect("export-hf-bundle --out");
     assert_eq!(out.status.code(), Some(2));
