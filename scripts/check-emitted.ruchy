@@ -1,0 +1,424 @@
+-- Verify transpiled Rust determinism and ASan + -Zub-checks parity against
+-- `ruchy run` for corpus/*.ruchy and bench/r4/*.ruchy, after confirming two
+-- planted out-of-bounds errors are caught.
+-- Pure Ruchy counterpart to scripts/check-emitted.sh.
+--
+-- usage: RUCHY_LEAN=/path/to/lean ruchy run scripts/check-emitted.ruchy -- <ruchy> <nightly rustc> [jobs]
+--        ruchy run scripts/check-emitted.ruchy -- --self-test
+
+def cat2 (a : Str) (b : Str) : Str :=
+  str_join "" [a, b]
+
+def cat3 (a : Str) (b : Str) (c : Str) : Str :=
+  str_join "" [a, b, c]
+
+def cat4 (a : Str) (b : Str) (c : Str) (d : Str) : Str :=
+  str_join "" [a, b, c, d]
+
+def env_var_or_empty (name : Str) : Result Str IoError :=
+  match env_var name
+  | Ok v => Ok v
+  | Err _ => Ok ""
+
+def is_exec_file (p : Str) : Result Bool IoError :=
+  if p == "" then
+    Ok false
+  else
+    let (f_rc, _, _) := (exec "test" ["-f", p])?
+    if f_rc != 0 then
+      Ok false
+    else
+      let (x_rc, _, _) := (exec "test" ["-x", p])?
+      Ok (x_rc == 0)
+
+def digit_val (ch : Str) : Nat :=
+  if ch == "0" then 0
+  else if ch == "1" then 1
+  else if ch == "2" then 2
+  else if ch == "3" then 3
+  else if ch == "4" then 4
+  else if ch == "5" then 5
+  else if ch == "6" then 6
+  else if ch == "7" then 7
+  else if ch == "8" then 8
+  else 9
+
+def parse_pos_nat (s : Str) : Option Nat :=
+  let t := str_trim s
+  let cs := str_split t ""
+  if cs.len == 0 then
+    None
+  else
+    let mut ok := true
+    let mut acc : Nat := 0
+    for i in 0 .. cs.len do
+      let ch := cs[i]
+      if !str_contains "0123456789" ch then
+        ok := false
+      else
+        acc := acc * 10 + digit_val ch
+    if ok && acc > 0 then Some acc else None
+
+def extract_faults (err_txt : Str) : Str :=
+  let lines := str_lines err_txt
+  let mut out := fill lines.len ""
+  let mut n : Nat := 0
+  for i in 0 .. lines.len do
+    let parts := str_split lines[i] "fault: "
+    if parts.len >= 2 then
+      out[n] := parts[parts.len - 1]
+      n := n + 1
+    else ()
+  let mut res := fill n ""
+  for i in 0 .. n do
+    res[i] := out[i]
+  str_join "\n" res
+
+def count_unsafe_blocks (src : Str) : Nat :=
+  let parts := str_split src "unsafe {"
+  if parts.len == 0 then 0 else parts.len - 1
+
+def first_error_line (err_txt : Str) : Str :=
+  let lines := str_lines err_txt
+  let mut found := ""
+  for i in 0 .. lines.len do
+    if found == "" && str_starts_with lines[i] "error" then
+      found := lines[i]
+    else ()
+  found
+
+def first_line (s : Str) : Str :=
+  let lines := str_lines s
+  if lines.len == 0 then "" else lines[0]
+
+def asan_compile (rustc : Str) (src_rs : Str) (out_bin : Str) : Result (Int, Str) IoError :=
+  let (rc, _, err_out) := (exec rustc ["-O", "--edition", "2021", "--crate-name", "p", "-Zsanitizer=address", "-Zub-checks=yes", "--cap-lints", "allow", "-o", out_bin, src_rs])?
+  Ok (rc, err_out)
+
+def check_planted (dir : Str) (rustc : Str) : Result Int IoError :=
+  let planted_rs := path_join dir "planted.rs"
+  let planted_bin := path_join dir "planted"
+  let body := "fn main() {\n    let (a, b) = (vec![1i64; 8], vec![7i64; 8]);\n    let far = (b.as_ptr() as usize).wrapping_sub(a.as_ptr() as usize) / 8;\n    let way = std::env::args().nth(1).unwrap_or_default();\n    let at = std::hint::black_box(if way == \"far\" { far } else { a.len() });\n    let got = match &*way {\n        \"raw\" => unsafe { *a.as_ptr().wrapping_add(at) },\n        _ => unsafe { *a.get_unchecked(at) },\n    };\n    println!(\"{got} {b:?}\");\n}\n"
+  let _ := (write_file planted_rs body)?
+  let (crc, cerr) := (asan_compile rustc planted_rs planted_bin)?
+  if crc != 0 then
+    let _ := (eprint (cat2 "FAIL planted compile: " cerr))?
+    Ok 1
+  else
+    let ways := ["near", "far", "raw"]
+    let mut bad_way := ""
+    for i in 0 .. ways.len do
+      if bad_way == "" then
+        let w := ways[i]
+        let sees := if w == "raw" then "AddressSanitizer" else "unsafe precondition"
+        let (rc, _, err_out) := (exec planted_bin [w])?
+        if rc == 0 || !str_contains err_out sees then
+          bad_way := w
+        else ()
+      else ()
+    if bad_way != "" then
+      let _ := (eprint (cat2 "FAIL the planted error was not seen: " bad_way))?
+      Ok 1
+    else
+      Ok 0
+
+def check_one_with_path (dir : Str) (ruchy : Str) (rustc : Str) (abs_prog : Str) (label : Str) : Result (Int, Str) IoError :=
+  let base := path_basename label
+  let bcs := str_split base ""
+  let stem := if str_ends_with base ".ruchy" && bcs.len > 6 then str_slice base 0 (bcs.len - 6) else base
+  let sub := path_join dir stem
+  let (mk_rc, _, _) := (exec "mkdir" ["--", sub])?
+  if mk_rc != 0 then
+    Ok (1, cat3 "FAIL " label ": two programs of one name")
+  else
+    let (t1_rc, rs1, t1_err) := (exec ruchy ["transpile", abs_prog])?
+    if t1_rc != 0 then
+      Ok (1, cat4 "FAIL " label ": transpile: " (first_line t1_err))
+    else
+      let (t2_rc, rs2, _) := (exec ruchy ["transpile", abs_prog])?
+      if t2_rc != 0 || rs1 != rs2 then
+        Ok (1, cat3 "FAIL " label ": transpiled twice it differs")
+      else
+        let p_rs := path_join sub "p.rs"
+        let p_bin := path_join sub "p"
+        let _ := (write_file p_rs rs1)?
+        let (c_rc, c_err) := (asan_compile rustc p_rs p_bin)?
+        if c_rc != 0 then
+          Ok (1, cat4 "FAIL " label ": rustc: " (first_error_line c_err))
+        else
+          let (b_rc, b_out, b_err) := (exec p_bin [])?
+          if str_contains b_err "AddressSanitizer" || str_contains b_err "unsafe precondition" then
+            Ok (1, cat3 "FAIL " label ": an access outside its vector")
+          else
+            let (r_rc, r_out, r_err) := (exec ruchy ["run", abs_prog])?
+            if b_rc != r_rc || b_out != r_out then
+              Ok (1, cat3 "FAIL " label ": ruchy run gives another result")
+            else if extract_faults b_err != extract_faults r_err then
+              Ok (1, cat3 "FAIL " label ": ruchy run gives another fault")
+            else
+              let cnt := count_unsafe_blocks rs1
+              if str_starts_with label "bench/r4/" && cnt == 0 then
+                Ok (1, cat3 "FAIL " label ": no unsafe block: did Lean run?")
+              else
+                Ok (0, cat4 "ok " label ": " (cat2 (nat_to_str cnt) " unsafe"))
+
+def check_one (dir : Str) (ruchy : Str) (rustc : Str) (prog : Str) : Result (Int, Str) IoError :=
+  check_one_with_path dir ruchy rustc prog prog
+
+def summarize_results (all_txt : Str) : Result Int IoError :=
+  let lines := str_lines all_txt
+  let mut n : Nat := 0
+  let mut u : Nat := 0
+  for i in 0 .. lines.len do
+    let ln := lines[i]
+    if str_starts_with ln "ok " then
+      n := n + 1
+      let toks := str_split ln " "
+      if toks.len >= 3 then
+        match parse_pos_nat toks[toks.len - 2]
+        | Some c =>
+          u := u + c
+        | None => ()
+      else ()
+    else ()
+  let _ := (print (cat4 (nat_to_str n) " programs, " (nat_to_str u) " unsafe blocks"))?
+  if n > 0 && u > 0 then Ok 0 else Ok 1
+
+def ascii_ord (c : Str) : Nat :=
+  if c == "\t" then
+    9
+  else
+    let tbl := " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    let cs := str_split tbl ""
+    let mut found : Nat := 127
+    for i in 0 .. cs.len do
+      if found == 127 && cs[i] == c then
+        found := 32 + i
+      else ()
+    found
+
+def str_lt (a : Str) (b : Str) : Bool :=
+  let ca := str_split a ""
+  let cb := str_split b ""
+  let lim := if ca.len < cb.len then ca.len else cb.len
+  let mut i : Nat := 0
+  let mut decided := false
+  let mut res := false
+  while i < lim && !decided do
+    if ca[i] != cb[i] then
+      res := ascii_ord ca[i] < ascii_ord cb[i]
+      decided := true
+    else
+      i := i + 1
+  if decided then res else ca.len < cb.len
+
+def sort_strs (arr : Vec Str ?) (n : Nat) : Vec Str ? :=
+  let mut out := fill n ""
+  for i in 0 .. n do
+    out[i] := arr[i]
+  for i in 0 .. n do
+    let mut j := i + 1
+    while j < n do
+      if str_lt out[j] out[i] then
+        let tmp := out[i]
+        out[i] := out[j]
+        out[j] := tmp
+      else ()
+      j := j + 1
+  out
+
+def list_ruchy_in_dir (dir : Str) : Result (Vec Str ?) IoError :=
+  let entries := (list_dir dir)?
+  let mut matched := fill entries.len ""
+  let mut cnt : Nat := 0
+  for i in 0 .. entries.len do
+    let base := path_basename entries[i]
+    if str_ends_with base ".ruchy" then
+      matched[cnt] := path_join dir base
+      cnt := cnt + 1
+    else ()
+  Ok (sort_strs matched cnt)
+
+def collect_programs (repo_root : Str) : Result (Vec Str ?) IoError :=
+  let c_dir := if repo_root == "." then "corpus" else path_join repo_root "corpus"
+  let b_dir := if repo_root == "." then "bench/r4" else path_join repo_root "bench/r4"
+  let c_files := (list_ruchy_in_dir c_dir)?
+  let b_files := (list_ruchy_in_dir b_dir)?
+  let cnt := c_files.len + b_files.len
+  let mut out := fill cnt ""
+  for i in 0 .. c_files.len do
+    out[i] := c_files[i]
+  for i in 0 .. b_files.len do
+    let idx := c_files.len + i
+    out[idx] := b_files[i]
+  Ok out
+
+def run_driver_in_dir (dir : Str) (repo_root : Str) (ruchy : Str) (rustc : Str) : Result Int IoError :=
+  let p_rc := (check_planted dir rustc)?
+  if p_rc != 0 then
+    Ok p_rc
+  else
+    let progs := (collect_programs repo_root)?
+    if progs.len == 0 then
+      let _ := (eprint "FAIL check-emitted: no .ruchy programs found")?
+      Ok 1
+    else
+      let mut out_lines := fill progs.len ""
+      let mut failed := false
+      for i in 0 .. progs.len do
+        let rel :=
+          if repo_root == "." then progs[i]
+          else
+            let rcs := str_split repo_root ""
+            let pcs := str_split progs[i] ""
+            str_slice progs[i] (rcs.len + 1) pcs.len
+        let (rc, msg) := (check_one_with_path dir ruchy rustc progs[i] rel)?
+        let _ := (print msg)?
+        out_lines[i] := msg
+        if rc != 0 then
+          failed := true
+        else ()
+      if failed then
+        Ok 1
+      else
+        summarize_results (str_join "\n" out_lines)
+
+def run_driver (repo_root : Str) (ruchy : Str) (rustc : Str) (lean : Str) (jobs : Nat) : Result Int IoError :=
+  let lean_ok := (is_exec_file lean)?
+  if ruchy == "" || rustc == "" || !lean_ok || jobs == 0 then
+    let _ := (eprint "usage: RUCHY_LEAN=/path/to/lean ruchy run scripts/check-emitted.ruchy -- <ruchy> <nightly rustc> [jobs]")?
+    Ok 2
+  else
+    let dir := (mktemp_dir "check-emitted")?
+    let res := run_driver_in_dir dir repo_root ruchy rustc
+    let _ := remove_temp_dir dir
+    res
+
+def write_exec_file (p : Str) (body : Str) : Result () IoError :=
+  let _ := (write_file p body)?
+  let _ := (exec_ok "chmod" ["755", "--", p])?
+  Ok ()
+
+def self_test_body (tmp : Str) : Result Int IoError :=
+  let repo_dir := path_join tmp "repo"
+  let bin_dir := path_join tmp "bin"
+  let _ := (mkdir_p (path_join repo_dir "corpus"))?
+  let _ := (mkdir_p (path_join repo_dir "bench/r4"))?
+  let _ := (mkdir_p bin_dir)?
+  let _ := (write_file (path_join repo_dir "corpus/c_ok.ruchy") "fun main() { println(1) }\n")?
+  let _ := (write_file (path_join repo_dir "bench/r4/b_ok.ruchy") "fun main() { println(2) }\n")?
+  let _ := (write_file (path_join repo_dir "bench/r4/b_ok2.ruchy") "fun main() { println(3) }\n")?
+
+  let stub_lean := path_join bin_dir "lean"
+  let _ := (write_exec_file stub_lean "#!/usr/bin/env bash\nexit 0\n")?
+
+  let mode_file := path_join tmp "mode"
+  let counter_file := path_join tmp "counter"
+  let stub_ruchy := path_join bin_dir "ruchy"
+  let ruchy_body := str_join "" [
+    "#!/usr/bin/env bash\nset -euo pipefail\nmode=$(cat \"", mode_file, "\" 2>/dev/null || echo ok)\ncmd=\"${1:-}\"\nsrc=\"${2:-}\"\ncase \"$cmd\" in\n  transpile)\n    if [ \"$mode\" = \"nondet\" ]; then\n      n=$(cat \"", counter_file, "\" 2>/dev/null || echo 0)\n      n=$((n + 1))\n      printf '%s\\n' \"$n\" >\"", counter_file, "\"\n      if [[ \"$src\" == */bench/r4/* ]]; then\n        printf '// run %s\\nfn main() { unsafe { let _ = 1; } }\\n' \"$n\"\n      else\n        printf '// run %s\\nfn main() {}\\n' \"$n\"\n      fi\n      exit 0\n    fi\n    if [[ \"$src\" == */bench/r4/b_ok2.ruchy ]]; then\n      printf '%s\\n' 'fn main() { unsafe { let _ = 1; } }'\n    elif [[ \"$src\" == */bench/r4/* ]] && [ \"$mode\" != \"no-unsafe\" ]; then\n      printf '%s\\n' 'fn main() { unsafe { let _ = 1; } }'\n    else\n      printf '%s\\n' 'fn main() {}'\n    fi\n    ;;\n  run)\n    if [ \"$mode\" = \"asan-hit\" ]; then\n      exit 1\n    fi\n    if [ \"$mode\" = \"fault-mismatch\" ]; then\n      echo \"ruchy: fault: index out of bounds\" >&2\n      exit 1\n    fi\n    printf '%s\\n' \"ok-output\"\n    ;;\n  *) exit 99 ;;\nesac\n"
+  ]
+  let _ := (write_exec_file stub_ruchy ruchy_body)?
+
+  let stub_rustc := path_join bin_dir "rustc"
+  let rustc_body := cat3 "#!/usr/bin/env bash\nset -euo pipefail\nmode=$(cat \"" mode_file "\" 2>/dev/null || echo ok)\nout=\"\" src=\"\"\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    -o) out=\"${2:-}\"; shift ;;\n    *.rs) src=\"$1\" ;;\n  esac\n  shift\ndone\nif [[ \"$src\" == */planted.rs ]]; then\n  if [ \"$mode\" = \"planted-miss\" ]; then\n    printf '#!/usr/bin/env bash\\nexit 0\\n' >\"$out\"\n  else\n    printf '#!/usr/bin/env bash\\nif [ \"${1:-}\" = \"raw\" ]; then echo \"ERROR: AddressSanitizer: heap-buffer-overflow\" >&2; else echo \"unsafe precondition(s) violated\" >&2; fi\\nexit 1\\n' >\"$out\"\n  fi\n  chmod 755 \"$out\"; exit 0\nfi\ncase \"$mode\" in\n  asan-hit) printf '#!/usr/bin/env bash\\necho \"unsafe precondition(s) violated\" >&2\\nexit 1\\n' >\"$out\" ;;\n  stdout-mismatch) printf '#!/usr/bin/env bash\\necho \"wrong-output\"\\nexit 0\\n' >\"$out\" ;;\n  fault-mismatch) printf '#!/usr/bin/env bash\\necho \"emitted: fault: division by zero\" >&2\\nexit 1\\n' >\"$out\" ;;\n  *) printf '#!/usr/bin/env bash\\necho \"ok-output\"\\nexit 0\\n' >\"$out\" ;;\nesac\nchmod 755 \"$out\"\n"
+  let _ := (write_exec_file stub_rustc rustc_body)?
+
+  -- 1. Missing args refusal (exit 2)
+  let r1 := (run_driver repo_dir "" "" stub_lean 1)?
+  -- 2. Non-executable or directory RUCHY_LEAN refusal (exit 2)
+  let r2a := (run_driver repo_dir stub_ruchy stub_rustc (path_join tmp "missing-lean") 1)?
+  let r2b := (run_driver repo_dir stub_ruchy stub_rustc tmp 1)?
+  let r2 := if r2a == 2 && r2b == 2 then 2 else 1
+  -- 3. Happy path pass
+  let _ := (write_file mode_file "ok")?
+  let r3 := (run_driver repo_dir stub_ruchy stub_rustc stub_lean 1)?
+  -- 4. Double-transpile nondeterminism failure
+  let _ := (write_file mode_file "nondet")?
+  let _ := (write_file counter_file "0")?
+  let r4 := (run_driver repo_dir stub_ruchy stub_rustc stub_lean 1)?
+  -- 5. ASan / unsafe precondition hit failure
+  let _ := (write_file mode_file "asan-hit")?
+  let r5 := (run_driver repo_dir stub_ruchy stub_rustc stub_lean 1)?
+  -- 6. Stdout / exit status mismatch failure
+  let _ := (write_file mode_file "stdout-mismatch")?
+  let r6 := (run_driver repo_dir stub_ruchy stub_rustc stub_lean 1)?
+  -- 7. Fault message mismatch failure
+  let _ := (write_file mode_file "fault-mismatch")?
+  let r7 := (run_driver repo_dir stub_ruchy stub_rustc stub_lean 1)?
+  -- 8. Missing unsafe { in bench/r4/ failure
+  let _ := (write_file mode_file "no-unsafe")?
+  let r8 := (run_driver repo_dir stub_ruchy stub_rustc stub_lean 1)?
+  -- 9. Anti-vacuity u == 0 fails summarize_results
+  let r9 := (summarize_results "ok corpus/c_ok.ruchy: 0 unsafe\n")?
+  -- 10. Planted-error not-seen failure
+  let _ := (write_file mode_file "planted-miss")?
+  let r10 := (run_driver repo_dir stub_ruchy stub_rustc stub_lean 1)?
+
+  if r1 != 2 then
+    let _ := (eprint "FAIL: missing args control failed")?
+    Ok 1
+  else if r2 != 2 then
+    let _ := (eprint "FAIL: non-executable RUCHY_LEAN control failed")?
+    Ok 1
+  else if r3 != 0 then
+    let _ := (eprint "FAIL: happy path control failed")?
+    Ok 1
+  else if r4 == 0 then
+    let _ := (eprint "FAIL: nondeterminism control failed")?
+    Ok 1
+  else if r5 == 0 then
+    let _ := (eprint "FAIL: ASan/UB detection control failed")?
+    Ok 1
+  else if r6 == 0 then
+    let _ := (eprint "FAIL: stdout/exit mismatch control failed")?
+    Ok 1
+  else if r7 == 0 then
+    let _ := (eprint "FAIL: fault mismatch control failed")?
+    Ok 1
+  else if r8 == 0 then
+    let _ := (eprint "FAIL: missing bench/r4 unsafe control failed")?
+    Ok 1
+  else if r9 == 0 then
+    let _ := (eprint "FAIL: anti-vacuity u == 0 control failed")?
+    Ok 1
+  else if r10 == 0 then
+    let _ := (eprint "FAIL: planted-error not-seen control failed")?
+    Ok 1
+  else
+    let _ := (print "SELF-TEST OK: check-emitted.ruchy self-test passed (10/10)")?
+    Ok 0
+
+def self_test (u : ()) : Result Int IoError :=
+  let tmp := (mktemp_dir "check-emitted-st")?
+  let res := self_test_body tmp
+  let _ := remove_temp_dir tmp
+  res
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  if argv.len == 1 && argv[0] == "--self-test" then
+    self_test ()
+  else if argv.len == 5 && argv[0] == "--one" then
+    let (rc, msg) := (check_one argv[1] argv[2] argv[3] argv[4])?
+    let _ := (print msg)?
+    Ok rc
+  else if argv.len < 2 || argv.len > 3 then
+    let _ := (eprint "usage: RUCHY_LEAN=/path/to/lean ruchy run scripts/check-emitted.ruchy -- <ruchy> <nightly rustc> [jobs]")?
+    Ok 2
+  else
+    let jobs_opt := if argv.len == 3 then parse_pos_nat argv[2] else Some 4
+    match jobs_opt
+    | None =>
+      let _ := (eprint "usage: RUCHY_LEAN=/path/to/lean ruchy run scripts/check-emitted.ruchy -- <ruchy> <nightly rustc> [jobs]")?
+      Ok 2
+    | Some jobs =>
+      let lean := (env_var_or_empty "RUCHY_LEAN")?
+      run_driver "." argv[0] argv[1] lean jobs
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit code
+  | Err _ =>
+    let _ := eprint "FAIL check-emitted: unexpected I/O error"
+    exit 1
