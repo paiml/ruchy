@@ -1,0 +1,225 @@
+-- Pure Ruchy counterpart to wasm/build.sh.
+-- Builds the runtime that `ruchy wasm` packs a program into:
+-- target/wasm32-wasip1/release/ruchy.wasm, with the address of the block
+-- for the program exported.
+--
+-- Usage:
+--   ruchy run wasm/build.ruchy                # build wasm32-wasip1 runtime
+--   ruchy run wasm/build.ruchy -- --self-test # offline self-test with stubbed cargo
+
+def cat2 (a : Str) (b : Str) : Str :=
+  str_join "" [a, b]
+
+def cat3 (a : Str) (b : Str) (c : Str) : Str :=
+  str_join "" [a, b, c]
+
+def cat4 (a : Str) (b : Str) (c : Str) (d : Str) : Str :=
+  str_join "" [a, b, c, d]
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def env_or (name : Str) (fallback : Str) : Result Str IoError :=
+  match env_var name
+  | Ok v => Ok v
+  | Err _ => Ok fallback
+
+def find_in_path (prog : Str) (path_env : Str) : Result (Option Str) IoError :=
+  let dirs := str_split path_env ":"
+  let mut found : Option Str := None
+  for i in 0 .. dirs.len do
+    let d := dirs[i]
+    if d != "" then
+      found := match found
+        | Some _ => found
+        | None =>
+          let cand := path_join d prog
+          match is_executable cand
+          | Ok true => Some cand
+          | _ => None
+    else ()
+  Ok found
+
+def read_cmdline_script (u : ()) : Result (Option Str) IoError :=
+  match read_file "/proc/self/cmdline"
+  | Err _ => Ok None
+  | Ok raw =>
+    let cs := str_split raw ""
+    if cs.len == 0 then
+      Ok None
+    else
+      let nul := cs[cs.len - 1]
+      let parts := str_split raw nul
+      if parts.len >= 3 && parts[1] == "run" && parts[2] != "" then
+        Ok (Some parts[2])
+      else
+        Ok None
+
+def resolve_script_path (u : ()) : Result Str IoError :=
+  match (read_cmdline_script ())?
+  | Some p =>
+    match realpath p
+    | Ok abs => Ok abs
+    | Err _ => Ok p
+  | None =>
+    match realpath "wasm/build.ruchy"
+    | Ok abs => Ok abs
+    | Err _ => Ok "wasm/build.ruchy"
+
+def resolve_repo_root (u : ()) : Result Str IoError :=
+  match (read_cmdline_script ())?
+  | Some p =>
+    match realpath p
+    | Ok abs => Ok (path_dirname (path_dirname abs))
+    | Err _ => Ok (path_dirname (path_dirname p))
+  | None =>
+    let cur := (cwd ())?
+    if path_basename cur == "wasm" then
+      Ok (path_dirname cur)
+    else
+      Ok cur
+
+def resolve_ruchy_bin (u : ()) : Result Str IoError :=
+  let from_env := (env_or "RUCHY" "")?
+  if from_env != "" then
+    Ok from_env
+  else
+    match realpath "/proc/self/exe"
+    | Ok p => Ok p
+    | Err _ => Ok "ruchy"
+
+def run_build (repo_root : Str) (path_env : Str) : Result Int IoError :=
+  match (find_in_path "cargo" path_env)?
+  | None =>
+    let _ := (eprint "FAIL: cargo missing")?
+    Ok 1
+  | Some cargo_bin =>
+    let (rc, out, err) := (exec_with cargo_bin [
+      "rustc", "--release", "--bin", "ruchy", "--target", "wasm32-wasip1", "--",
+      "-C", "link-arg=--export=ruchy_program", "-C", "link-arg=-zstack-size=67108864"
+    ] repo_root [] "")?
+    let _ := if out != "" then (print out)? else 0
+    let _ := if err != "" then (eprint err)? else 0
+    Ok (clamp_exit rc)
+
+def self_test_body (tmp : Str) : Result Int IoError :=
+  let ruchy_bin := (resolve_ruchy_bin ())?
+  let src_script := (resolve_script_path ())?
+  let st_repo := path_join tmp "repo"
+  let st_wasm := path_join st_repo "wasm"
+  let stub_dir := path_join tmp "stub"
+  let nocargo_dir := path_join tmp "nocargo"
+  let _ := (mkdir_p st_wasm)?
+  let _ := (mkdir_p stub_dir)?
+  let _ := (mkdir_p nocargo_dir)?
+  let st_script := path_join st_wasm "build.ruchy"
+  let _ := (copy_file src_script st_script)?
+
+  let stub_cargo := path_join stub_dir "cargo"
+  let stub_body := str_join "\n" [
+    "#!/bin/sh",
+    "set -eu",
+    "pwd -P > \"${WASM_STUB_LOG}.cwd\"",
+    "printf '%s\\n' \"$*\" > \"${WASM_STUB_LOG}.args\"",
+    "exit \"${WASM_STUB_RC:-0}\"",
+    ""
+  ]
+  let _ := (write_file stub_cargo stub_body)?
+  let _ := (chmod_mode stub_cargo 493)?
+
+  let cur_path := (env_or "PATH" "/usr/bin:/bin")?
+  let stub_path := cat3 stub_dir ":" cur_path
+  let want_cwd := (realpath st_repo)?
+  let want_args := "rustc --release --bin ruchy --target wasm32-wasip1 -- -C link-arg=--export=ruchy_program -C link-arg=-zstack-size=67108864"
+
+  -- 1. Positive control: invokes stubbed cargo from repo root with exact arguments
+  let ok_log := path_join tmp "ok"
+  let (rc1, out1, err1) := (exec_with ruchy_bin ["run", st_script] "" [
+    ("PATH", stub_path),
+    ("WASM_STUB_LOG", ok_log)
+  ] "")?
+  if rc1 != 0 then
+    let _ := (eprint (cat4 "FAIL: positive control failed: rc=" (int_to_str rc1) " err=" (cat2 out1 err1)))?
+    Ok 1
+  else
+    let cwd_file := cat2 ok_log ".cwd"
+    let args_file := cat2 ok_log ".args"
+    let has_cwd := match is_file cwd_file | Ok b => b | Err _ => false
+    let has_args := match is_file args_file | Ok b => b | Err _ => false
+    if !has_cwd || !has_args then
+      let _ := (eprint "FAIL: anti-vacuity: stub cargo was not invoked")?
+      Ok 1
+    else
+      let got_cwd := str_trim (read_file cwd_file)?
+      let got_args := str_trim (read_file args_file)?
+      if got_cwd == "" || got_args == "" then
+        let _ := (eprint "FAIL: anti-vacuity: stub cargo wrote empty output")?
+        Ok 1
+      else if got_cwd != want_cwd then
+        let _ := (eprint (cat4 "FAIL: wrong cwd: want=" want_cwd " got=" got_cwd))?
+        Ok 1
+      else if got_args != want_args then
+        let _ := (eprint (cat4 "FAIL: wrong cargo args: want=" want_args " got=" got_args))?
+        Ok 1
+      else
+        -- 2. Negative control: stubbed cargo exiting 17 -> script propagates non-zero exit
+        let fail_log := path_join tmp "fail"
+        let (rc2, out2, err2) := (exec_with ruchy_bin ["run", st_script] "" [
+          ("PATH", stub_path),
+          ("WASM_STUB_LOG", fail_log),
+          ("WASM_STUB_RC", "17")
+        ] "")?
+        if rc2 != 17 then
+          let _ := (eprint (cat4 "FAIL: cargo exit 17 was not propagated: rc=" (int_to_str rc2) " out=" (cat2 out2 err2)))?
+          Ok 1
+        else
+          -- 3. Negative control: missing cargo (empty PATH) -> script fails non-zero
+          let (rc3, out3, err3) := (exec_with ruchy_bin ["run", st_script] "" [
+            ("PATH", nocargo_dir)
+          ] "")?
+          if rc3 == 0 || !str_contains err3 "FAIL: cargo missing" then
+            let _ := (eprint (cat4 "FAIL: missing cargo was not refused: rc=" (int_to_str rc3) " out=" (cat2 out3 err3)))?
+            Ok 1
+          else
+            -- 4. Negative control: unknown flag -> exit 2 with usage: on stderr
+            let (rc4, _, err4) := (exec_with ruchy_bin ["run", st_script, "--", "--unknown-flag"] "" [] "")?
+            if rc4 != 2 || !str_contains err4 "usage:" then
+              let _ := (eprint (cat4 "FAIL: unknown flag control failed: rc=" (int_to_str rc4) " err=" err4))?
+              Ok 1
+            else
+              -- 5. Negative control: extra args -> exit 2 with usage: on stderr
+              let (rc5, _, err5) := (exec_with ruchy_bin ["run", st_script, "--", "extra1", "extra2"] "" [] "")?
+              if rc5 != 2 || !str_contains err5 "usage:" then
+                let _ := (eprint (cat4 "FAIL: extra args control failed: rc=" (int_to_str rc5) " err=" err5))?
+                Ok 1
+              else
+                let _ := (print "SELF-TEST OK: wasm/build.ruchy self-test passed")?
+                Ok 0
+
+def self_test (u : ()) : Result Int IoError :=
+  let tmp := (mktemp_dir "wasm-build-st")?
+  let res := self_test_body tmp
+  let _ := remove_temp_dir tmp
+  res
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  if argv.len == 1 && argv[0] == "--self-test" then
+    self_test ()
+  else if argv.len != 0 then
+    let _ := (eprint "usage: build.ruchy [--self-test]")?
+    Ok 2
+  else
+    let repo_root := (resolve_repo_root ())?
+    let path_env := (env_or "PATH" "")?
+    run_build repo_root path_env
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := eprint "FAIL: unexpected I/O error in wasm/build.ruchy"
+    exit 1

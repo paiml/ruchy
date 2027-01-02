@@ -1,0 +1,937 @@
+-- Pure Ruchy counterpart to examples/prove/prove-ruchy-5.sh.
+-- Fully bootstrapped proof that every Ruchy 5.0 claim holds, from a bare
+-- machine to each corpus, transpile, fault, contract, and diagnostic check.
+--
+-- Usage:
+--   ruchy run examples/prove/prove-ruchy-5.ruchy
+--   ruchy run examples/prove/prove-ruchy-5.ruchy -- --self-test
+--   ruchy run examples/prove/prove-ruchy-5.ruchy -- --help
+-- Env:
+--   RUCHY_VERSION (default 5.0.0), KEEP=1, FRESH=1, QUIET=1,
+--   WORK_BASE=<dir>, RUST_TOOLCHAIN=<toolchain>
+-- Exit:
+--   0 all checks pass, 1 a check failed, 2 prerequisite or usage error.
+
+def cat2 (a : Str) (b : Str) : Str :=
+  str_join "" [a, b]
+
+def cat3 (a : Str) (b : Str) (c : Str) : Str :=
+  str_join "" [a, b, c]
+
+def cat4 (a : Str) (b : Str) (c : Str) (d : Str) : Str :=
+  str_join "" [a, b, c, d]
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def env_or (name : Str) (fallback : Str) : Result Str IoError :=
+  match env_var name
+  | Ok v => if v != "" then Ok v else Ok fallback
+  | Err _ => Ok fallback
+
+def safe_slice (s : Str) (start : Nat) (end_i : Nat) : Str :=
+  let n := (str_split s "").len
+  if start <= end_i && end_i <= n then
+    str_slice s start end_i
+  else
+    ""
+
+def strip_trailing_nl (s : Str) : Str :=
+  let cs := str_split s ""
+  let mut end_i := cs.len
+  while end_i > 0 && (cs[end_i - 1] == "\n" || cs[end_i - 1] == "\r") do
+    end_i := end_i - 1
+  safe_slice s 0 end_i
+
+def is_digit_char (c : Str) : Bool :=
+  str_contains "0123456789" c
+
+def digit_val (ch : Str) : Nat :=
+  if ch == "0" then 0
+  else if ch == "1" then 1
+  else if ch == "2" then 2
+  else if ch == "3" then 3
+  else if ch == "4" then 4
+  else if ch == "5" then 5
+  else if ch == "6" then 6
+  else if ch == "7" then 7
+  else if ch == "8" then 8
+  else 9
+
+def parse_nat_opt (s : Str) : Option Nat :=
+  let cs := str_split s ""
+  if cs.len == 0 then
+    None
+  else
+    let mut ok := true
+    let mut acc : Nat := 0
+    for i in 0 .. cs.len do
+      if !is_digit_char cs[i] then
+        ok := false
+      else
+        acc := acc * 10 + digit_val cs[i]
+    if ok then Some acc else None
+
+def parse_rustc_minor (ver_line : Str) : Option Nat :=
+  let trimmed := str_trim ver_line
+  if !str_starts_with trimmed "rustc 1." then
+    None
+  else
+    let rest := safe_slice trimmed 8 (str_split trimmed "").len
+    let parts := str_split rest "."
+    if parts.len < 2 then
+      None
+    else
+      parse_nat_opt parts[0]
+
+def find_in_path (prog : Str) (path_env : Str) : Result (Option Str) IoError :=
+  let dirs := str_split path_env ":"
+  let mut found : Option Str := None
+  for i in 0 .. dirs.len do
+    let d := dirs[i]
+    if d != "" then
+      found := match found
+        | Some _ => found
+        | None =>
+          let cand := path_join d prog
+          match is_executable cand
+          | Ok true => Some cand
+          | _ => None
+    else ()
+  Ok found
+
+def has_tool (prog : Str) (path_env : Str) : Result Bool IoError :=
+  match (find_in_path prog path_env)?
+  | Some _ => Ok true
+  | None => Ok false
+
+def rust_ok_with_env (path_env : Str) (extra_env : Vec (Str, Str) ?) (msrv_minor : Nat) : Result Bool IoError :=
+  let has_cargo := (has_tool "cargo" path_env)?
+  if !has_cargo then
+    Ok false
+  else
+    match (find_in_path "rustc" path_env)?
+    | None => Ok false
+    | Some rustc_bin =>
+      let mut ev := fill (extra_env.len + 1) ("", "")
+      ev[0] := ("PATH", path_env)
+      for i in 0 .. extra_env.len do
+        ev[i + 1] := extra_env[i]
+      match exec_with rustc_bin ["--version"] "" ev ""
+      | Err _ => Ok false
+      | Ok (rc, out, _) =>
+        if rc != 0 then
+          Ok false
+        else
+          match parse_rustc_minor out
+          | Some m => Ok (m >= msrv_minor)
+          | None => Ok false
+
+def eval_check_eq (name : Str) (expected : Str) (actual : Str) : (Bool, Str) :=
+  if expected == actual then
+    (true, cat2 "PASS  " name)
+  else
+    (false, cat4 "FAIL  " name (cat3 " (expected '" expected "', got '") (cat2 actual "')"))
+
+def eval_check_has (name : Str) (needle : Str) (haystack : Str) : (Bool, Str) :=
+  if str_contains haystack needle then
+    (true, cat2 "PASS  " name)
+  else
+    (false, cat4 "FAIL  " name (cat3 " (missing '" needle "' in: ") (cat2 haystack ")"))
+
+def verdict_exit_code (pass_cnt : Nat) (fail_cnt : Nat) : Int :=
+  if fail_cnt != 0 || pass_cnt == 0 then 1 else 0
+
+def read_cmdline_script (u : ()) : Result (Option Str) IoError :=
+  match read_file "/proc/self/cmdline"
+  | Err _ => Ok None
+  | Ok raw =>
+    let cs := str_split raw ""
+    if cs.len == 0 then
+      Ok None
+    else
+      let nul := cs[cs.len - 1]
+      let parts := str_split raw nul
+      if parts.len >= 3 && parts[1] == "run" && parts[2] != "" then
+        Ok (Some parts[2])
+      else
+        Ok None
+
+def resolve_script_path (u : ()) : Result Str IoError :=
+  match (read_cmdline_script ())?
+  | Some p =>
+    match realpath p
+    | Ok abs => Ok abs
+    | Err _ => Ok p
+  | None =>
+    match realpath "examples/prove/prove-ruchy-5.ruchy"
+    | Ok abs => Ok abs
+    | Err _ => Ok "examples/prove/prove-ruchy-5.ruchy"
+
+def resolve_ruchy_bin (u : ()) : Result Str IoError :=
+  let from_env := (env_or "RUCHY" "")?
+  if from_env != "" then
+    Ok from_env
+  else
+    match realpath "/proc/self/exe"
+    | Ok p => Ok p
+    | Err _ => Ok "ruchy"
+
+def show_section (title : Str) : Result () IoError :=
+  let _ := (print (cat2 "\n== " title))?
+  Ok ()
+
+def show_text_block (quiet : Bool) (header : Str) (body : Str) (strip_a : Str) (strip_b : Str) : Result () IoError :=
+  if quiet then
+    Ok ()
+  else
+    let _ := (print (cat2 "\n  $ " header))?
+    let lines := str_lines body
+    for i in 0 .. lines.len do
+      let l1 := if strip_a != "" then str_replace lines[i] strip_a "" else lines[i]
+      let l2 := if strip_b != "" then str_replace l1 strip_b "" else l1
+      let _ := (print (cat2 "  | " l2))?
+    Ok ()
+
+def head_lines (txt : Str) (n : Nat) : Str :=
+  let lines := str_lines txt
+  let lim := if lines.len < n then lines.len else n
+  let mut out := fill lim ""
+  for i in 0 .. lim do
+    out[i] := lines[i]
+  str_join "\n" out
+
+def tail_lines (txt : Str) (n : Nat) : Str :=
+  let lines := str_lines txt
+  let start := if lines.len > n then lines.len - n else 0
+  let cnt := lines.len - start
+  let mut out := fill cnt ""
+  for i in 0 .. cnt do
+    out[i] := lines[start + i]
+  str_join "\n" out
+
+def combined_out (out : Str) (err : Str) : Str :=
+  if out != "" && err != "" then
+    cat3 (strip_trailing_nl out) "\n" (strip_trailing_nl err)
+  else if out != "" then
+    strip_trailing_nl out
+  else
+    strip_trailing_nl err
+
+def run_cmd_comb (prog : Str) (argv : Vec Str ?) (env_pairs : Vec (Str, Str) ?) : Result (Int, Str) IoError :=
+  let (rc, out, err) := (exec_with prog argv "" env_pairs "")?
+  Ok (rc, combined_out out err)
+
+def is_safe_prog_name (name : Str) : Bool :=
+  name != "" && !str_contains name ".." && !str_contains name "/"
+
+def isqrt_yaml_text (u : ()) : Str :=
+  str_join "\n" [
+    "def: isqrt",
+    "args: {n: Int}",
+    "returns: Int",
+    "requires: n >= 0",
+    "body: |",
+    "  let mut r := 0",
+    "  while (r + 1) * (r + 1) <= n do",
+    "    r := r + 1",
+    "  r",
+    "---",
+    "def: main",
+    "returns: Int",
+    "body: isqrt 1000000",
+    ""
+  ]
+
+def run_prove_body (work : Str) (here : Str) (version : Str) (fresh : Bool) (quiet : Bool) : Result Int IoError :=
+  let msrv_minor : Nat := 91
+  let mut path_env := (env_or "PATH" "")?
+  let work_tmp := path_join work "tmp"
+  let work_target := path_join work "target"
+  let _ := (mkdir_p work_tmp)?
+
+  let _ := (show_section "0. Bootstrap")?
+  let host_os := match (find_in_path "uname" path_env)?
+    | Some ubin =>
+      match exec_with ubin ["-s"] "" [] ""
+      | Ok (0, o, _) => str_trim o
+      | _ => "unknown"
+    | None => "unknown"
+  let host_arch := match (find_in_path "uname" path_env)?
+    | Some ubin =>
+      match exec_with ubin ["-m"] "" [] ""
+      | Ok (0, o, _) => str_trim o
+      | _ => "unknown"
+    | None => "unknown"
+  let _ := (print (cat4 "host: " host_os " " host_arch))?
+  let _ := (print (cat2 "work dir: " work))?
+
+  let ok_curl := (has_tool "curl" path_env)?
+  let ok_tar := (has_tool "tar" path_env)?
+  let ok_sha := (has_tool "sha256sum" path_env)? || (has_tool "shasum" path_env)?
+  let ok_cc := (has_tool "cc" path_env)?
+  if !ok_curl then
+    let _ := (eprint "PREREQ  missing required tool: curl")?
+    Ok 2
+  else if !ok_tar then
+    let _ := (eprint "PREREQ  missing required tool: tar")?
+    Ok 2
+  else if !ok_sha then
+    let _ := (eprint "PREREQ  need sha256sum or shasum")?
+    Ok 2
+  else if !ok_cc then
+    if host_os == "Darwin" then
+      let _ := (eprint "PREREQ  no C linker: run 'xcode-select --install', then re-run")?
+      Ok 2
+    else
+      let _ := (eprint "PREREQ  no C linker: install gcc (e.g. 'sudo apt-get install -y build-essential'), then re-run")?
+      Ok 2
+  else
+    let mut pass_cnt : Nat := 0
+    let mut fail_cnt : Nat := 0
+    let _ := (print "PASS  curl, tar, sha256 and cc present")?
+    pass_cnt := pass_cnt + 1
+
+    let mut base_env : Vec (Str, Str) ? := [
+      ("PATH", path_env),
+      ("TMPDIR", work_tmp),
+      ("CARGO_TARGET_DIR", work_target)
+    ]
+
+    let has_rust := if fresh then false else (rust_ok_with_env path_env [] msrv_minor)?
+    let mut rust_ready := false
+    if has_rust then
+      let (_, rv) := (run_cmd_comb "rustc" ["--version"] base_env)?
+      let _ := (print (cat2 "PASS  using installed Rust: " rv))?
+      pass_cnt := pass_cnt + 1
+      rust_ready := true
+    else
+      let _ := (print (cat3 "no Rust >= 1." (nat_to_str msrv_minor) " on PATH (or FRESH=1): installing a private toolchain"))?
+      let rustup_home := path_join work "rustup"
+      let cargo_home := path_join work "cargo"
+      let init_sh := path_join work "rustup-init.sh"
+      let toolchain := (env_or "RUST_TOOLCHAIN" "stable")?
+      let (crc, _, cerr) := (exec_with "curl" ["--proto", "=https", "--tlsv1.2", "-fsSL", "https://sh.rustup.rs", "-o", init_sh] "" base_env "")?
+      if crc != 0 then
+        let _ := (eprint cerr)?
+        let _ := (eprint "PREREQ  rustup download failed")?
+        rust_ready := false
+      else
+        let priv_env := [
+          ("PATH", path_env),
+          ("TMPDIR", work_tmp),
+          ("CARGO_TARGET_DIR", work_target),
+          ("RUSTUP_HOME", rustup_home),
+          ("CARGO_HOME", cargo_home)
+        ]
+        let (irc, iout, ierr) := (exec_with "sh" [init_sh, "-y", "--quiet", "--no-modify-path", "--profile", "minimal", "--default-toolchain", toolchain] "" priv_env "")?
+        if irc != 0 then
+          let _ := (eprint (tail_lines (combined_out iout ierr) 20))?
+          let _ := (eprint "PREREQ  rustup install failed")?
+          rust_ready := false
+        else
+          path_env := cat3 (path_join cargo_home "bin") ":" path_env
+          base_env := [
+            ("PATH", path_env),
+            ("TMPDIR", work_tmp),
+            ("CARGO_TARGET_DIR", work_target),
+            ("RUSTUP_HOME", rustup_home),
+            ("CARGO_HOME", cargo_home)
+          ]
+          let ok_priv := (rust_ok_with_env path_env [("RUSTUP_HOME", rustup_home), ("CARGO_HOME", cargo_home)] msrv_minor)?
+          if ok_priv then
+            let (_, rv2) := (run_cmd_comb "rustc" ["--version"] base_env)?
+            let _ := (print (cat2 "PASS  private Rust installed: " rv2))?
+            pass_cnt := pass_cnt + 1
+            rust_ready := true
+          else
+            let _ := (eprint (cat2 "PREREQ  private Rust install did not give rustc >= 1." (nat_to_str msrv_minor)))?
+            rust_ready := false
+
+    if !rust_ready then
+      Ok 2
+    else
+      let (_, cv) := (run_cmd_comb "cargo" ["--version"] base_env)?
+      let _ := (print cv)?
+
+      let _ := (show_section (cat3 "1. Install ruchy " version " from crates.io"))?
+      let root_dir := path_join work "root"
+      let t0 := (now_monotonic_ms ())?
+      let (inst_rc, inst_out) := (run_cmd_comb "cargo" ["install", "--locked", "--root", root_dir, "ruchy", "--version", cat2 "=" version] base_env)?
+      if inst_rc != 0 then
+        let _ := (eprint (tail_lines inst_out 15))?
+        let _ := (eprint "PREREQ  cargo install failed (log above). If a guard refuses the temp dir, re-run with WORK_BASE=<dir on a data disk>")?
+        Ok 2
+      else
+        let t1 := (now_monotonic_ms ())?
+        let elapsed_s := (t1 - t0) / 1000
+        let ruchy_bin := path_join (path_join root_dir "bin") "ruchy"
+        let _ := (print (cat4 "PASS  cargo install ruchy =" version (cat4 " (" (nat_to_str elapsed_s) " s, work dir " work) ")"))?
+        pass_cnt := pass_cnt + 1
+
+        let (_, rver) := (run_cmd_comb ruchy_bin ["--version"] base_env)?
+        let (ok_v, msg_v) := eval_check_eq "ruchy --version" (cat2 "ruchy " version) rver
+        let _ := (print msg_v)?
+        if ok_v then
+          pass_cnt := pass_cnt + 1
+        else
+          fail_cnt := fail_cnt + 1
+
+        let _ := (show_section "2. Zero third-party crates (published lockfile)")?
+        let crate_file := path_join work (cat3 "ruchy-" version ".crate")
+        let crate_url := cat4 "https://static.crates.io/crates/ruchy/ruchy-" version ".crate" ""
+        let (dl_rc, dl_out) := (run_cmd_comb "curl" ["-fsSL", "-o", crate_file, crate_url] base_env)?
+        if dl_rc != 0 then
+          let _ := (eprint dl_out)?
+          let _ := (eprint "PREREQ  failed to download ruchy crate tarball")?
+          Ok 2
+        else
+          let (tar_rc, tar_out) := (run_cmd_comb "tar" ["-xzf", crate_file, "-C", work] base_env)?
+          if tar_rc != 0 then
+            let _ := (eprint tar_out)?
+            let _ := (eprint "PREREQ  failed to extract ruchy crate tarball")?
+            Ok 2
+          else
+            let src_dir := path_join work (cat2 "ruchy-" version)
+            let strip_src := cat2 src_dir "/"
+            let adv_dir := path_join work "adv"
+            let strip_adv := cat2 adv_dir "/"
+            let csha := (sha256_file crate_file)?
+            let _ := (print (cat2 "crate sha256: " csha))?
+
+            let lock_path := path_join src_dir "Cargo.lock"
+            let has_lock := match is_file lock_path | Ok b => b | Err _ => false
+            if has_lock then
+              let lock_txt := (read_file lock_path)?
+              let llines := str_lines lock_txt
+              let mut third := ""
+              let mut names_acc := ""
+              for i in 0 .. llines.len do
+                let ln := llines[i]
+                if str_starts_with ln "name = \"" && str_ends_with ln "\"" then
+                  let ln_len := (str_split ln "").len
+                  if ln_len >= 9 then
+                    let nm := safe_slice ln 8 (ln_len - 1)
+                    names_acc := if names_acc == "" then nm else cat3 names_acc "\n" nm
+                    if nm != "ruchy" && !str_starts_with nm "aprender-" then
+                      third := if third == "" then nm else cat3 third "," nm
+                    else ()
+                  else ()
+                else ()
+              let _ := (show_text_block quiet "grep \"^name\" Cargo.lock" names_acc "" "")?
+              let (ok_l, msg_l) := eval_check_eq "no third-party crates in Cargo.lock" "" third
+              let _ := (print msg_l)?
+              if ok_l then
+                pass_cnt := pass_cnt + 1
+              else
+                fail_cnt := fail_cnt + 1
+            else
+              let _ := (print "FAIL  Cargo.lock not shipped in the crate")?
+              fail_cnt := fail_cnt + 1
+
+            let _ := (show_section "3. Every corpus program, every syntax (run output == .out)")?
+            let corpus_dir := path_join src_dir "corpus"
+            let entries := (list_dir corpus_dir)?
+            let mut progs := fill entries.len ""
+            let mut pcnt : Nat := 0
+            let mut bad_prog := ""
+            for i in 0 .. entries.len do
+              let base := path_basename entries[i]
+              if str_ends_with base ".out" then
+                let blen := (str_split base "").len
+                let stem := if blen >= 4 then safe_slice base 0 (blen - 4) else ""
+                if !is_safe_prog_name stem then
+                  bad_prog := stem
+                else
+                  progs[pcnt] := stem
+                  pcnt := pcnt + 1
+              else ()
+
+            if bad_prog != "" then
+              let _ := (eprint (cat2 "bad program name: " bad_prog))?
+              Ok 2
+            else
+              let skins := ["ruchy", "yaml", "en", "voice"]
+              for pi in 0 .. pcnt do
+                let p := progs[pi]
+                let want := strip_trailing_nl (read_file (path_join corpus_dir (cat2 p ".out")))?
+                for si in 0 .. skins.len do
+                  let sk := skins[si]
+                  let fp := path_join corpus_dir (cat3 p "." sk)
+                  let exists := match is_file fp | Ok b => b | Err _ => false
+                  if exists then
+                    let (_, got) := (run_cmd_comb ruchy_bin ["run", fp] base_env)?
+                    let (ok_r, msg_r) := eval_check_eq (cat4 "run " p "." sk) want got
+                    let _ := (print msg_r)?
+                    if ok_r then
+                      pass_cnt := pass_cnt + 1
+                    else
+                      fail_cnt := fail_cnt + 1
+                  else ()
+
+              let calls_en := path_join corpus_dir "calls.en"
+              let has_calls_en := match is_file calls_en | Ok b => b | Err _ => false
+              if has_calls_en then
+                let _ := (show_text_block quiet "cat corpus/calls.en" (read_file calls_en)? "" "")?
+                let (_, ce_out) := (run_cmd_comb ruchy_bin ["run", calls_en] base_env)?
+                let _ := (show_text_block quiet "ruchy run corpus/calls.en" ce_out strip_src strip_adv)?
+              else ()
+
+              let _ := (show_section "4. Four syntaxes lower to byte-identical IR")?
+              for pi in 0 .. pcnt do
+                let p := progs[pi]
+                let mut first_h := ""
+                let mut all_same := true
+                let mut seen : Nat := 0
+                for si in 0 .. skins.len do
+                  let sk := skins[si]
+                  let fp := path_join corpus_dir (cat3 p "." sk)
+                  let exists := match is_file fp | Ok b => b | Err _ => false
+                  if exists then
+                    let (_, ir_out) := (run_cmd_comb ruchy_bin ["ir", fp] base_env)?
+                    let h := sha256_str ir_out
+                    if p == "calls" && !quiet then
+                      let _ := (print (cat3 "  $ ruchy ir corpus/calls." sk " | sha256sum"))?
+                      let _ := (print (cat2 "  | " h))?
+                    else ()
+                    if seen == 0 then
+                      first_h := h
+                    else if h != first_h then
+                      all_same := false
+                    else ()
+                    seen := seen + 1
+                  else ()
+                let uniq_s := if seen == 0 then "0" else if all_same then "1" else "2+"
+                let (ok_ir, msg_ir) := eval_check_eq (cat2 "IR identical across syntaxes: " p) "1" uniq_s
+                let _ := (print msg_ir)?
+                if ok_ir then
+                  pass_cnt := pass_cnt + 1
+                else
+                  fail_cnt := fail_cnt + 1
+
+              let _ := (show_section "5. README quick start")?
+              let (_, q1) := (run_cmd_comb ruchy_bin ["run", path_join corpus_dir "calls.ruchy"] base_env)?
+              let (ok_q1, msg_q1) := eval_check_eq "README: calls.ruchy prints 196418" "196418" q1
+              let _ := (print msg_q1)?
+              if ok_q1 then
+                pass_cnt := pass_cnt + 1
+              else
+                fail_cnt := fail_cnt + 1
+
+              let (_, q2) := (run_cmd_comb ruchy_bin ["run", path_join corpus_dir "calls.yaml"] base_env)?
+              let (ok_q2, msg_q2) := eval_check_eq "README: calls.yaml prints 196418" "196418" q2
+              let _ := (print msg_q2)?
+              if ok_q2 then
+                pass_cnt := pass_cnt + 1
+              else
+                fail_cnt := fail_cnt + 1
+
+              let (q3_rc, _) := (run_cmd_comb ruchy_bin ["check", path_join corpus_dir "loop.ruchy"] base_env)?
+              let (ok_q3, msg_q3) := eval_check_eq "README: check loop.ruchy exits 0" "0" (int_to_str q3_rc)
+              let _ := (print msg_q3)?
+              if ok_q3 then
+                pass_cnt := pass_cnt + 1
+              else
+                fail_cnt := fail_cnt + 1
+
+              let (_, q4) := (run_cmd_comb ruchy_bin ["prove", path_join corpus_dir "vector.ruchy"] base_env)?
+              let (ok_q4, msg_q4) := eval_check_has "README: prove vector.ruchy lists obligations" "obligations" q4
+              let _ := (print msg_q4)?
+              if ok_q4 then
+                pass_cnt := pass_cnt + 1
+              else
+                fail_cnt := fail_cnt + 1
+
+              let (_, q5) := (run_cmd_comb ruchy_bin ["prove", path_join corpus_dir "calls.ruchy"] base_env)?
+              let (ok_q5, msg_q5) := eval_check_has "prove is honest without Lean (calls)" "0 proven" q5
+              let _ := (print msg_q5)?
+              if ok_q5 then
+                pass_cnt := pass_cnt + 1
+              else
+                fail_cnt := fail_cnt + 1
+              let _ := (show_text_block quiet "ruchy prove corpus/calls.ruchy" q5 strip_src strip_adv)?
+
+              let _ := (show_section "6. Transpile -> rustc -O -> same output as interpreter (or honest refusal)")?
+              let rs_dir := path_join work "rs"
+              let _ := (mkdir_p rs_dir)?
+              let mut matched : Nat := 0
+              let mut refused : Nat := 0
+              for pi in 0 .. pcnt do
+                let p := progs[pi]
+                let want := strip_trailing_nl (read_file (path_join corpus_dir (cat2 p ".out")))?
+                let (trc, tout, terr) := (exec_with ruchy_bin ["transpile", path_join corpus_dir (cat2 p ".ruchy")] "" base_env "")?
+                let rs_file := path_join rs_dir (cat2 p ".rs")
+                let bin_file := path_join rs_dir p
+                if trc == 0 then
+                  let _ := (write_file rs_file tout)?
+                  let (rrc, _, rerr) := (exec_with "rustc" ["-O", "--edition", "2021", rs_file, "-o", bin_file] "" base_env "")?
+                  if rrc == 0 then
+                    let (_, bin_out) := (run_cmd_comb bin_file [] base_env)?
+                    let (ok_m, msg_m) := eval_check_eq (cat3 "transpiled " p " matches interpreter") want bin_out
+                    let _ := (print msg_m)?
+                    if ok_m then
+                      pass_cnt := pass_cnt + 1
+                    else
+                      fail_cnt := fail_cnt + 1
+                    matched := matched + 1
+                    let (ok_u, msg_u) := eval_check_has (cat3 "transpiled " p " forbids unsafe") "#![forbid(unsafe_code)]" (head_lines tout 3)
+                    let _ := (print msg_u)?
+                    if ok_u then
+                      pass_cnt := pass_cnt + 1
+                    else
+                      fail_cnt := fail_cnt + 1
+                  else
+                    let _ := (print (cat4 "FAIL  rustc failed on transpiled " p ": " (head_lines rerr 3)))?
+                    fail_cnt := fail_cnt + 1
+                else
+                  let _ := (write_file (path_join rs_dir (cat2 p ".err")) terr)?
+                  let (ok_rf, msg_rf) := eval_check_has (cat3 "transpile " p " refused honestly") "not yet written as Rust" terr
+                  let _ := (print msg_rf)?
+                  if ok_rf then
+                    pass_cnt := pass_cnt + 1
+                  else
+                    fail_cnt := fail_cnt + 1
+                  refused := refused + 1
+              let _ := (print (cat4 "transpiled and matched: " (nat_to_str matched) ", refused: " (nat_to_str refused)))?
+
+              let calls_rs := path_join rs_dir "calls.rs"
+              let has_calls_rs := match is_file calls_rs | Ok b => b | Err _ => false
+              if has_calls_rs then
+                let _ := (show_text_block quiet "ruchy transpile corpus/calls.ruchy | head -12" (head_lines (read_file calls_rs)? 12) strip_src strip_adv)?
+                let (_, cr_out) := (run_cmd_comb (path_join rs_dir "calls") [] base_env)?
+                let _ := (show_text_block quiet "rustc -O --edition 2021 calls.rs -o calls && ./calls" cr_out strip_src strip_adv)?
+              else ()
+
+              let _ := (show_section "7. Faults: same fault, exit 3, interpreter and transpiled Rust")?
+              let _ := (mkdir_p adv_dir)?
+              let ov_src := "def main : Int :=\n  let mut x := 1\n  for i in 0..70 do\n    x := x * 2\n  x\n"
+              let dz_src := "def main : Int := 10 / (3 - 3)\n"
+              let ix_src := "def main : f64 :=\n  let xs := zeros 3\n  xs[5]\n"
+              let dp_src := "def f (n : Int) : Int := if n == 0 then 0 else 1 + f (n - 1)\ndef main : Int := f 10000000\n"
+              let ov_p := path_join adv_dir "overflow.ruchy"
+              let dz_p := path_join adv_dir "divzero.ruchy"
+              let ix_p := path_join adv_dir "index.ruchy"
+              let dp_p := path_join adv_dir "deep.ruchy"
+              let _ := (write_file ov_p ov_src)?
+              let _ := (write_file dz_p dz_src)?
+              let _ := (write_file ix_p ix_src)?
+              let _ := (write_file dp_p dp_src)?
+
+              let fault_cases := [
+                ("overflow", ov_p, "the result of integer arithmetic does not fit"),
+                ("divide by zero", dz_p, "division by zero"),
+                ("index out of bounds", ix_p, "index 5 is outside a vector of length 3"),
+                ("runaway recursion", dp_p, "calls in progress")
+              ]
+              for fi in 0 .. fault_cases.len do
+                let (label, fp, msg_needle) := fault_cases[fi]
+                let (frc, fout) := (run_cmd_comb ruchy_bin ["run", fp] base_env)?
+                let (ok_f1, msg_f1) := eval_check_eq (cat2 label ": exit 3") "3" (int_to_str frc)
+                let _ := (print msg_f1)?
+                if ok_f1 then
+                  pass_cnt := pass_cnt + 1
+                else
+                  fail_cnt := fail_cnt + 1
+                let (ok_f2, msg_f2) := eval_check_has (cat2 label ": message") msg_needle fout
+                let _ := (print msg_f2)?
+                if ok_f2 then
+                  pass_cnt := pass_cnt + 1
+                else
+                  fail_cnt := fail_cnt + 1
+                let _ := (show_text_block quiet (cat3 "ruchy run " (path_basename fp) "   (exit 3)") fout strip_src strip_adv)?
+
+              let trans_faults := [
+                ("overflow", ov_p, "the result of integer arithmetic does not fit"),
+                ("divzero", dz_p, "division by zero")
+              ]
+              for ti in 0 .. trans_faults.len do
+                let (tname, tfp, tneedle) := trans_faults[ti]
+                let (_, trs, _) := (exec_with ruchy_bin ["transpile", tfp] "" base_env "")?
+                let trs_p := path_join adv_dir (cat2 tname ".rs")
+                let tbin_p := path_join adv_dir (cat2 tname ".bin")
+                let _ := (write_file trs_p trs)?
+                let _ := (exec_with "rustc" ["-O", "--edition", "2021", trs_p, "-o", tbin_p] "" base_env "")?
+                let (trc2, tout2) := (run_cmd_comb tbin_p [] base_env)?
+                let (ok_t1, msg_t1) := eval_check_eq (cat3 "transpiled " tname ": exit 3") "3" (int_to_str trc2)
+                let _ := (print msg_t1)?
+                if ok_t1 then
+                  pass_cnt := pass_cnt + 1
+                else
+                  fail_cnt := fail_cnt + 1
+                let (ok_t2, msg_t2) := eval_check_has (cat3 "transpiled " tname ": same message") tneedle tout2
+                let _ := (print msg_t2)?
+                if ok_t2 then
+                  pass_cnt := pass_cnt + 1
+                else
+                  fail_cnt := fail_cnt + 1
+
+              let _ := (show_section "8. YAML with a contract")?
+              let isqrt_txt := isqrt_yaml_text ()
+              let isqrt_p := path_join adv_dir "isqrt.yaml"
+              let isqrt_bad_p := path_join adv_dir "isqrt-bad.yaml"
+              let _ := (write_file isqrt_p isqrt_txt)?
+              let repo_isqrt := path_join here "isqrt.yaml"
+              let has_repo_isqrt := match is_file repo_isqrt | Ok b => b | Err _ => false
+              if has_repo_isqrt then
+                let repo_txt := (read_file repo_isqrt)?
+                if repo_txt == isqrt_txt then
+                  let _ := (print "PASS  repo isqrt.yaml is byte-identical to the copy this script runs")?
+                  pass_cnt := pass_cnt + 1
+                else
+                  let _ := (print "FAIL  repo isqrt.yaml differs from the copy this script runs")?
+                  fail_cnt := fail_cnt + 1
+              else ()
+              let _ := (write_file isqrt_bad_p (str_replace isqrt_txt "isqrt 1000000" "isqrt (0 - 5)"))?
+              let (_, igood) := (run_cmd_comb ruchy_bin ["run", isqrt_p] base_env)?
+              let (ok_ig, msg_ig) := eval_check_eq "YAML contract holds: isqrt 1000000 = 1000" "1000" igood
+              let _ := (print msg_ig)?
+              if ok_ig then
+                pass_cnt := pass_cnt + 1
+              else
+                fail_cnt := fail_cnt + 1
+              let _ := (show_text_block quiet "cat isqrt.yaml" isqrt_txt "" "")?
+              let _ := (show_text_block quiet "ruchy run isqrt.yaml" igood strip_src strip_adv)?
+
+              let (ib_rc, ib_out) := (run_cmd_comb ruchy_bin ["run", isqrt_bad_p] base_env)?
+              let (ok_ib1, msg_ib1) := eval_check_eq "YAML contract broken: exit 3" "3" (int_to_str ib_rc)
+              let _ := (print msg_ib1)?
+              if ok_ib1 then
+                pass_cnt := pass_cnt + 1
+              else
+                fail_cnt := fail_cnt + 1
+              let (ok_ib2, msg_ib2) := eval_check_has "YAML contract broken: message" "does not hold" ib_out
+              let _ := (print msg_ib2)?
+              if ok_ib2 then
+                pass_cnt := pass_cnt + 1
+              else
+                fail_cnt := fail_cnt + 1
+              let (ok_ib3, msg_ib3) := eval_check_has "YAML contract broken: names the requires clause" "requires" ib_out
+              let _ := (print msg_ib3)?
+              if ok_ib3 then
+                pass_cnt := pass_cnt + 1
+              else
+                fail_cnt := fail_cnt + 1
+
+              let _ := (show_section "9. Bad input is rejected with a located error (exit 1)")?
+              let bad_cases := [
+                ("YAML type error", "run", "type.yaml", "def: main\nreturns: Int\nbody: 1 + 2.5\n", "needs two operands of one type"),
+                ("YAML bad indent", "run", "indent.yaml", "def: main\n  returns: Int\nbody: 42\n", "indented more than what is above"),
+                ("YAML missing returns", "run", "noret.yaml", "def: main\nbody: 42\n", "the declaration has no"),
+                ("YAML unknown key", "run", "extra.yaml", "def: main\nreturns: Int\nbody: 42\nextra: x\n", "is not known here"),
+                ("syntax error", "run", "syntax.ruchy", "def main : Int := (1 + \n", "unclosed bracket"),
+                ("type error (check)", "check", "type.ruchy", "def main : Int := 1 + 2.5\n", "")
+              ]
+              for bi in 0 .. bad_cases.len do
+                let (blabel, subcmd, fname, content, bneedle) := bad_cases[bi]
+                let bfp := path_join adv_dir fname
+                let _ := (write_file bfp content)?
+                let (brc, bout) := (run_cmd_comb ruchy_bin [subcmd, bfp] base_env)?
+                let (ok_b1, msg_b1) := eval_check_eq (cat2 blabel ": exit 1") "1" (int_to_str brc)
+                let _ := (print msg_b1)?
+                if ok_b1 then
+                  pass_cnt := pass_cnt + 1
+                else
+                  fail_cnt := fail_cnt + 1
+                if bneedle != "" then
+                  let (ok_b2, msg_b2) := eval_check_has (cat2 blabel ": message") bneedle bout
+                  let _ := (print msg_b2)?
+                  if ok_b2 then
+                    pass_cnt := pass_cnt + 1
+                  else
+                    fail_cnt := fail_cnt + 1
+                else ()
+                let _ := (show_text_block quiet (cat4 "ruchy " subcmd " " fname) bout strip_src strip_adv)?
+
+              let _ := (show_section "10. English syntax is a strict grammar (documented limit)")?
+              let para_p := path_join adv_dir "para.en"
+              let para_src := "define fib that takes n as Int and gives Int as\n  if n is smaller than 2 then n else (fib of n minus 1) plus (fib of n minus 2)\ndefine main giving Int as fib of 27\n"
+              let _ := (write_file para_p para_src)?
+              let (prc, pout) := (run_cmd_comb ruchy_bin ["run", para_p] base_env)?
+              let (ok_p1, msg_p1) := eval_check_eq "free-form English paraphrase is rejected: exit 1" "1" (int_to_str prc)
+              let _ := (print msg_p1)?
+              if ok_p1 then
+                pass_cnt := pass_cnt + 1
+              else
+                fail_cnt := fail_cnt + 1
+              let (ok_p2, msg_p2) := eval_check_has "free-form English: message" "cannot be read as the English form" pout
+              let _ := (print msg_p2)?
+              if ok_p2 then
+                pass_cnt := pass_cnt + 1
+              else
+                fail_cnt := fail_cnt + 1
+              let _ := (show_text_block quiet "ruchy run para.en" pout strip_src strip_adv)?
+
+              let _ := (show_section "Summary")?
+              let _ := (print (cat4 "ruchy " version (cat4 ": " (nat_to_str pass_cnt) " passed, " (nat_to_str fail_cnt)) " failed"))?
+              Ok (verdict_exit_code pass_cnt fail_cnt)
+
+def self_test_body (tmp : Str) : Result Int IoError :=
+  let ruchy_bin := (resolve_ruchy_bin ())?
+  let script_path := (resolve_script_path ())?
+  let cur_path := (env_or "PATH" "/usr/bin:/bin")?
+
+  -- 1. Positive + negative MSRV version checks via stubbed rustc/cargo
+  let stub_rust := path_join tmp "rust-stub"
+  let _ := (mkdir_p stub_rust)?
+  let stub_cargo := path_join stub_rust "cargo"
+  let stub_rustc := path_join stub_rust "rustc"
+  let _ := (write_file stub_cargo "#!/bin/sh\nprintf 'cargo 1.91.0\\n'\n")?
+  let _ := (write_file stub_rustc "#!/bin/sh\nprintf '%s\\n' \"${FAKE_RUSTC_VERSION:-}\"\n")?
+  let _ := (chmod_mode stub_cargo 493)?
+  let _ := (chmod_mode stub_rustc 493)?
+  let rust_path := cat3 stub_rust ":" cur_path
+
+  let pos_vers := [
+    "rustc 1.91.0 (000000000 2025-10-30)",
+    "rustc 1.100.1 (111111111 2026-01-01)"
+  ]
+  let mut msrv_ok := true
+  for i in 0 .. pos_vers.len do
+    let ok_v := (rust_ok_with_env rust_path [("FAKE_RUSTC_VERSION", pos_vers[i])] 91)?
+    if !ok_v then
+      msrv_ok := false
+    else ()
+
+  let neg_vers := [
+    "rustc 1.90.9 (000000000 2025-09-01)",
+    "rustc 0.99.0 (000000000 2024-01-01)",
+    "",
+    "malformed-version",
+    "rustc 1..0"
+  ]
+  for i in 0 .. neg_vers.len do
+    let ok_v := (rust_ok_with_env rust_path [("FAKE_RUSTC_VERSION", neg_vers[i])] 91)?
+    if ok_v then
+      msrv_ok := false
+    else ()
+
+  -- Missing cargo/rustc in empty dir MUST fail
+  let empty_dir := path_join tmp "empty-bin"
+  let _ := (mkdir_p empty_dir)?
+  let ok_missing_rust := (rust_ok_with_env empty_dir [] 91)?
+  if ok_missing_rust then
+    msrv_ok := false
+  else ()
+
+  if !msrv_ok then
+    let _ := (eprint "FAIL: MSRV positive/negative control failed")?
+    Ok 1
+  else
+    -- 2. Missing prerequisite checks (exit 2, strictly offline)
+    let no_curl := path_join tmp "no-curl"
+    let no_cc := path_join tmp "no-cc"
+    let st_work := path_join tmp "work"
+    let _ := (mkdir_p no_curl)?
+    let _ := (mkdir_p no_cc)?
+    let _ := (mkdir_p st_work)?
+
+    let (rc_nc, _, err_nc) := (exec_with ruchy_bin ["run", script_path] "" [
+      ("PATH", no_curl),
+      ("WORK_BASE", st_work)
+    ] "")?
+    if rc_nc != 2 || !str_contains err_nc "missing required tool: curl" then
+      let _ := (eprint (cat4 "FAIL: missing curl control failed: rc=" (int_to_str rc_nc) " err=" err_nc))?
+      Ok 1
+    else
+      let stub_tools := ["curl", "tar", "sha256sum"]
+      for ti in 0 .. stub_tools.len do
+        let tp := path_join no_cc stub_tools[ti]
+        let _ := (write_file tp "#!/bin/sh\nexit 99\n")?
+        let _ := (chmod_mode tp 493)?
+      let (rc_cc, _, err_cc) := (exec_with ruchy_bin ["run", script_path] "" [
+        ("PATH", no_cc),
+        ("WORK_BASE", st_work)
+      ] "")?
+      if rc_cc != 2 || !str_contains err_cc "no C linker" then
+        let _ := (eprint (cat4 "FAIL: missing cc control failed: rc=" (int_to_str rc_cc) " err=" err_cc))?
+        Ok 1
+      else
+        -- 3. CLI help & unknown argument controls
+        let (rc_h, out_h, _) := (exec_with ruchy_bin ["run", script_path, "--", "--help"] "" [] "")?
+        let (rc_u, _, err_u) := (exec_with ruchy_bin ["run", script_path, "--", "--unknown-flag"] "" [] "")?
+        let (rc_e, _, err_e) := (exec_with ruchy_bin ["run", script_path, "--", "extra1", "extra2"] "" [] "")?
+        if rc_h != 0 || !str_contains out_h "usage:" then
+          let _ := (eprint (cat4 "FAIL: --help control failed: rc=" (int_to_str rc_h) " out=" out_h))?
+          Ok 1
+        else if rc_u != 2 || !str_contains err_u "usage:" then
+          let _ := (eprint (cat4 "FAIL: unknown flag control failed: rc=" (int_to_str rc_u) " err=" err_u))?
+          Ok 1
+        else if rc_e != 2 || !str_contains err_e "usage:" then
+          let _ := (eprint (cat4 "FAIL: extra args control failed: rc=" (int_to_str rc_e) " err=" err_e))?
+          Ok 1
+        else
+          -- 4. Anti-vacuity & check-failure negative control
+          let (p1, m1) := eval_check_eq "positive-eq" "ok" "ok"
+          let (p2, m2) := eval_check_has "positive-has" "sub" "prefix-sub-suffix"
+          let (n1, mn1) := eval_check_eq "negative-eq" "expected" "actual"
+          let (n2, mn2) := eval_check_has "negative-has" "needle" "haystack"
+          let checks_ok := p1 && p2 && !n1 && !n2
+            && str_contains m1 "PASS  positive-eq"
+            && str_contains m2 "PASS  positive-has"
+            && str_contains mn1 "FAIL  negative-eq"
+            && str_contains mn2 "FAIL  negative-has"
+            && verdict_exit_code 2 0 == 0
+            && verdict_exit_code 2 2 == 1
+            && verdict_exit_code 0 0 == 1
+          if !checks_ok then
+            let _ := (eprint "FAIL: check-failure / anti-vacuity verdict control failed")?
+            Ok 1
+          else
+            let _ := (print "SELF-TEST OK: prove-ruchy-5.ruchy self-test passed")?
+            Ok 0
+
+def self_test (u : ()) : Result Int IoError :=
+  let tmp := (mktemp_dir "prove-ruchy-st")?
+  let res := self_test_body tmp
+  let _ := remove_temp_dir tmp
+  res
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  if argv.len == 1 && argv[0] == "--self-test" then
+    self_test ()
+  else if argv.len == 1 && (argv[0] == "-h" || argv[0] == "--help") then
+    let _ := (print "usage: prove-ruchy-5.ruchy [--self-test]")?
+    Ok 0
+  else if argv.len != 0 then
+    let _ := (eprint "usage: prove-ruchy-5.ruchy [--self-test]")?
+    Ok 2
+  else
+    let version := (env_or "RUCHY_VERSION" "5.0.0")?
+    let keep := (env_or "KEEP" "0")? == "1"
+    let fresh := (env_or "FRESH" "0")? == "1"
+    let quiet := (env_or "QUIET" "0")? == "1"
+    let script_p := (resolve_script_path ())?
+    let here := path_dirname script_p
+    let work_base := (env_or "WORK_BASE" "")?
+    if work_base != "" then
+      let _ := (mkdir_p work_base)?
+      let stamp := nat_to_str (now_epoch_ms ())?
+      let work := path_join work_base (cat2 "prove-ruchy-" stamp)
+      let _ := (mkdir_p work)?
+      let res := run_prove_body work here version fresh quiet
+      if keep then
+        let _ := print (cat2 "work dir kept: " work)
+        res
+      else
+        let _ := exec "rm" ["-rf", "--", work]
+        res
+    else
+      let work := (mktemp_dir "prove-ruchy")?
+      let res := run_prove_body work here version fresh quiet
+      if keep then
+        let _ := print (cat2 "work dir kept: " work)
+        res
+      else
+        let _ := remove_temp_dir work
+        res
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := eprint "PREREQ  unexpected I/O error in prove-ruchy-5.ruchy"
+    exit 2

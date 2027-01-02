@@ -145,4 +145,6 @@ wave1300_ruchy_script_gate! {
     wave1300_fleet_verify_ruchy4_isolation => "scripts/fleet/verify-ruchy4-isolation.ruchy",
     wave1300_fleet_check_no_zero_byte_models => "scripts/fleet/check-no-zero-byte-models.ruchy",
     wave1300_readme_mutation_pmat_254 => "docs/audits/readme-mutation-PMAT-254.ruchy",
+    wave1300_prove_ruchy_5 => "examples/prove/prove-ruchy-5.ruchy",
+    wave1300_wasm_build => "wasm/build.ruchy",
 }
