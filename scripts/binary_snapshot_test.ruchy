@@ -976,6 +976,31 @@ def run_self_test_body (t_dir : Str) (base_path : Str) (ruchy_bin : Str) (self_s
       let ok_full := (run_snap_row t_dir base_path ruchy_bin script_path 1 "self-test happy full" "ok" "snapshot: 1 bin target(s)" "" "check_full" ["LC_ALL=C.UTF-8"] [o_jsonl] true)?
       let ok_dirty := (run_snap_row t_dir base_path ruchy_bin script_path 2 "self-test dirty refusal" "refuse" "git tree is dirty" "dirty_tracked" "nowork" [] [o_jsonl] true)?
       if !ok_full || !ok_dirty then
+        if !ok_full then
+          let _ := run_snap_row t_dir base_path ruchy_bin script_path 11 "self-test happy full (diag)" "ok" "snapshot: 1 bin target(s)" "" "check_full" ["LC_ALL=C.UTF-8"] [o_jsonl] false
+          let r11 := join_path t_dir "r11"
+          let tmo_d := match sorted_unique_joined (cat2 r11 ".tmo") ","
+            | Ok v => v
+            | Err _ => "<err>"
+          let lc_d := match sorted_unique_joined (cat2 r11 ".lc") ","
+            | Ok v => v
+            | Err _ => "<err>"
+          let o_ex := match file_exists_bool o_jsonl
+            | Ok b => if b then "1" else "0"
+            | Err _ => "?"
+          let tmp_n := match list_dir (cat2 r11 ".tmp")
+            | Ok xs => if xs.len == 0 then "0" else "nonzero"
+            | Err _ => "?"
+          let _ := eprint (cat5 "SELF-TEST DIAG (3/full): tmo=[" tmo_d "] lc=[" lc_d (cat5 "] o_jsonl=" o_ex " tmp_entries=" tmp_n ""))
+          ()
+        else
+          ()
+        if !ok_dirty then
+          let _ := run_snap_row t_dir base_path ruchy_bin script_path 12 "self-test dirty refusal (diag)" "refuse" "git tree is dirty" "dirty_tracked" "nowork" [] [o_jsonl] false
+          let _ := eprint "SELF-TEST DIAG (3/dirty): ok_dirty failed"
+          ()
+        else
+          ()
         let _ := (eprint "SELF-TEST FAIL (3): positive control against real binary_snapshot.ruchy failed")?
         Ok 1
       else
