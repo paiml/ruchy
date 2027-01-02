@@ -178,13 +178,13 @@ def strip_kept_variants (wasm_dir : Str) (variants_dir : Str) : Result () IoErro
   let _ := pipe "find" [safe_wasm, "-maxdepth", "1", "-type", "f", "-name", "*.ruchy", "-printf", "%f\\0"] "env" ["-C", safe_var, "xargs", "-0", "-r", "rm", "-f", "--"]
   Ok ()
 
-def prepare_variants (script_dir : Str) (root : Str) (variants_dir : Str) : Result Bool IoError :=
+def prepare_variants (ruchy_exe : Str) (script_dir : Str) (root : Str) (variants_dir : Str) : Result Bool IoError :=
   let examples_ruchy := (join_path script_dir "examples.ruchy")?
   let wasm_dir := (safe_awk_path (join_path root "examples/wasm")?)?
   let safe_var := (safe_awk_path variants_dir)?
   let ruchy_cmd := match env_var "RUCHY"
-    | Ok v => if v != "" then v else "ruchy"
-    | Err _ => "ruchy"
+    | Ok v => if v != "" then v else if ruchy_exe != "" then ruchy_exe else "ruchy"
+    | Err _ => if ruchy_exe != "" then ruchy_exe else "ruchy"
   let (ec, _, err) := (exec ruchy_cmd ["run", examples_ruchy, "--", wasm_dir, safe_var])?
   if ec != 0 then
     let _ := (eprint_raw err)?
@@ -283,10 +283,10 @@ def scan_siblings (root : Str) : Result (Str, Str) IoError :=
       missing := (append_csv missing name)?
   Ok (present, missing)
 
-def do_dry_run_in (work_dir : Str) (script_dir : Str) (root : Str) : Result Int IoError :=
+def do_dry_run_in (work_dir : Str) (ruchy_exe : Str) (script_dir : Str) (root : Str) : Result Int IoError :=
   let variants_dir := (join_path work_dir "variants")?
   let _ := (exec_ok "mkdir" ["-p", "--", variants_dir])?
-  let ok_var := (prepare_variants script_dir root variants_dir)?
+  let ok_var := (prepare_variants ruchy_exe script_dir root variants_dir)?
   if !ok_var then
     Ok 1
   else
@@ -318,16 +318,16 @@ def do_dry_run_in (work_dir : Str) (script_dir : Str) (root : Str) : Result Int 
     let _ := (print sum)?
     Ok 0
 
-def do_dry_run (script_dir : Str) (root : Str) : Result Int IoError :=
+def do_dry_run (ruchy_exe : Str) (script_dir : Str) (root : Str) : Result Int IoError :=
   let work_dir := (make_temp_dir "book-corpus-work.XXXXXX")?
-  let res := do_dry_run_in work_dir script_dir root
+  let res := do_dry_run_in work_dir ruchy_exe script_dir root
   let _ := cleanup_dir work_dir
   res
 
-def do_full_run_in (work_dir : Str) (script_dir : Str) (root : Str) : Result Int IoError :=
+def do_full_run_in (work_dir : Str) (ruchy_exe : Str) (script_dir : Str) (root : Str) : Result Int IoError :=
   let variants_dir := (join_path work_dir "variants")?
   let _ := (exec_ok "mkdir" ["-p", "--", variants_dir])?
-  let ok_var := (prepare_variants script_dir root variants_dir)?
+  let ok_var := (prepare_variants ruchy_exe script_dir root variants_dir)?
   if !ok_var then
     Ok 1
   else
@@ -373,9 +373,9 @@ def do_full_run_in (work_dir : Str) (script_dir : Str) (root : Str) : Result Int
       else
         Ok 0
 
-def do_full_run (script_dir : Str) (root : Str) : Result Int IoError :=
+def do_full_run (ruchy_exe : Str) (script_dir : Str) (root : Str) : Result Int IoError :=
   let work_dir := (make_temp_dir "book-corpus-work.XXXXXX")?
-  let res := do_full_run_in work_dir script_dir root
+  let res := do_full_run_in work_dir ruchy_exe script_dir root
   let _ := cleanup_dir work_dir
   res
 
@@ -486,17 +486,17 @@ def usage_err (u : ()) : Result Int IoError :=
 def run_main (u : ()) : Result Int IoError :=
   let argv := (args ())?
   if argv.len == 0 then
-    let (_, script_abs) := (resolve_self_invocation ())?
+    let (ruchy_exe, script_abs) := (resolve_self_invocation ())?
     let script_dir := (resolve_script_dir script_abs)?
     let root := (resolve_root script_dir)?
-    do_full_run script_dir root
+    do_full_run ruchy_exe script_dir root
   else if argv.len == 1 then
     let flag := argv[0]
     if flag == "--dry-run" then
-      let (_, script_abs) := (resolve_self_invocation ())?
+      let (ruchy_exe, script_abs) := (resolve_self_invocation ())?
       let script_dir := (resolve_script_dir script_abs)?
       let root := (resolve_root script_dir)?
-      do_dry_run script_dir root
+      do_dry_run ruchy_exe script_dir root
     else if flag == "--self-test" then
       self_test ()
     else

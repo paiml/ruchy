@@ -216,7 +216,23 @@ export_bundle() {
     every=""
     if [ -f "$full_dir/variants.txt" ]; then
       every=$(mktemp -d) || return 1
-      if ! "${RUCHY:-ruchy}" run "$src_root/scripts/examples.ruchy" -- "$full_dir" "$every"; then
+      local ruchy_bin=""
+      if [ -n "${RUCHY:-}" ]; then
+        ruchy_bin="$RUCHY"
+      elif [ -n "${RUCHY_BIN:-}" ]; then
+        ruchy_bin="$RUCHY_BIN"
+      elif ruchy_bin=$(command -v ruchy 2>/dev/null); then
+        :
+      elif [ -x "$src_root/target/release/ruchy" ]; then
+        ruchy_bin="$src_root/target/release/ruchy"
+      elif [ -x "$src_root/target/debug/ruchy" ]; then
+        ruchy_bin="$src_root/target/debug/ruchy"
+      else
+        rm -rf "${every:?}"
+        echo "export-hf-bundle: cannot find ruchy binary (set RUCHY)" >&2
+        return 1
+      fi
+      if ! "$ruchy_bin" run "$src_root/scripts/examples.ruchy" -- "$full_dir" "$every"; then
         rm -rf "${every:?}"
         echo "export-hf-bundle: cannot write the variants of $rel_dir" >&2
         return 1

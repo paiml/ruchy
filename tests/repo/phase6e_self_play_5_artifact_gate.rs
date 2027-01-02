@@ -226,6 +226,7 @@ fn phase6e_self_play_5_artifact_emission_mutation_and_security_gate() {
     // 5. End-to-end HF bundle export with --triples re-verifies all 15 file SHA-256s on disk
     let hf_out = td.join("hf_bundle");
     let hf = Command::new("bash")
+        .env("RUCHY", bin)
         .env_remove("HF_TOKEN")
         .env_remove("HF_REPO")
         .args([

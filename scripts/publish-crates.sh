@@ -116,7 +116,7 @@ if [ -z "$DRY_RUN" ] && [ -n "${HF_TOKEN:-}" ]; then
     printf '{"last_epoch":%s,"in_progress_tag":"%s"}\n' "$now_ep" "$TAG" > "$LEDGER_PATH"
     echo -e "\n${GREEN}Step 2: Split HF Hub upload + anonymous sha256sum -c verification (BEFORE cargo publish)${NC}"
     echo "------------------------------------------------------------------------------------------"
-    bash "${SCRIPT_DIR}/export-hf-bundle.sh" \
+    RUCHY="$RUCHY_BIN" bash "${SCRIPT_DIR}/export-hf-bundle.sh" \
         --out "$LEARN_TMP/hf-bundle" \
         --lm "$LEARN_TMP/promoted.apr" \
         --policy "$LEARN_TMP/policy.apr" \
@@ -124,7 +124,7 @@ if [ -z "$DRY_RUN" ] && [ -n "${HF_TOKEN:-}" ]; then
         --model-repo "$MODEL_REPO" \
         --dataset-repo "$DATASET_REPO"
 else
-    env -u CARGO_REGISTRY_TOKEN -u HF_TOKEN bash "${SCRIPT_DIR}/export-hf-bundle.sh" \
+    env -u CARGO_REGISTRY_TOKEN -u HF_TOKEN RUCHY="$RUCHY_BIN" bash "${SCRIPT_DIR}/export-hf-bundle.sh" \
         --out "$LEARN_TMP/hf-bundle" \
         --lm "$LEARN_TMP/promoted.apr" \
         --policy "$LEARN_TMP/policy.apr" \
