@@ -63,7 +63,7 @@ def digit_val (ch : Str) : Nat :=
 
 def parse_nat_opt (s : Str) : Option Nat :=
   let cs := str_split s ""
-  if cs.len == 0 then
+  if cs.len == 0 || cs.len > 18 then
     None
   else
     let mut ok := true
@@ -71,8 +71,9 @@ def parse_nat_opt (s : Str) : Option Nat :=
     for i in 0 .. cs.len do
       if !is_digit_char cs[i] then
         ok := false
-      else
+      else if ok then
         acc := acc * 10 + digit_val cs[i]
+      else ()
     if ok then Some acc else None
 
 def parse_rustc_minor (ver_line : Str) : Option Nat :=
@@ -142,8 +143,65 @@ def eval_check_has (name : Str) (needle : Str) (haystack : Str) : (Bool, Str) :=
   else
     (false, cat4 "FAIL  " name (cat3 " (missing '" needle "' in: ") (cat2 haystack ")"))
 
+def record_check (res : (Bool, Str)) (p : Nat) (f : Nat) : Result (Nat, Nat) IoError :=
+  let (ok, msg) := res
+  let _ := (print msg)?
+  if ok then Ok (p + 1, f) else Ok (p, f + 1)
+
 def verdict_exit_code (pass_cnt : Nat) (fail_cnt : Nat) : Int :=
   if fail_cnt != 0 || pass_cnt == 0 then 1 else 0
+
+def is_safe_work_cleanup (work : Str) (canon_base : Str) : Bool :=
+  work != "" && work != "/" && work != "." && !str_contains work ".."
+    && canon_base != "" && str_starts_with work (cat2 canon_base "/")
+
+def resolve_sys_bin (prog : Str) (path_env : Str) (fallback_a : Str) (fallback_b : Str) : Result (Option Str) IoError :=
+  match (find_in_path prog path_env)?
+  | Some p => Ok (Some p)
+  | None =>
+    match is_executable fallback_a
+    | Ok true => Ok (Some fallback_a)
+    | _ =>
+      match is_executable fallback_b
+      | Ok true => Ok (Some fallback_b)
+      | _ => Ok None
+
+def create_exclusive_work_dir (canon_base : Str) : Result Str IoError :=
+  let path_env := (env_or "PATH" "")?
+  match (resolve_sys_bin "mktemp" path_env "/usr/bin/mktemp" "/bin/mktemp")?
+  | Some mktemp_bin =>
+    let tmpl := path_join canon_base "prove-ruchy.XXXXXX"
+    let (rc, out, _) := (exec_with mktemp_bin ["-d", tmpl] "" [] "")?
+    if rc == 0 && str_trim out != "" then
+      Ok (str_trim out)
+    else
+      Err IoFailed
+  | None =>
+    match (resolve_sys_bin "mkdir" path_env "/bin/mkdir" "/usr/bin/mkdir")?
+    | None => Err IoFailed
+    | Some mkdir_bin =>
+      let stamp := nat_to_str (now_epoch_ms ())?
+      let mut created := ""
+      for i in 0 .. 64 do
+        if created == "" then
+          let cand := path_join canon_base (cat4 "prove-ruchy-" stamp "-" (nat_to_str i))
+          let (rc, _, _) := (exec_with mkdir_bin ["--", cand] "" [] "")?
+          if rc == 0 then
+            created := cand
+          else ()
+        else ()
+      if created != "" then Ok created else Err IoFailed
+
+def cleanup_work_dir (work : Str) (canon_base : Str) : Result () IoError :=
+  if !is_safe_work_cleanup work canon_base then
+    Ok ()
+  else
+    let path_env := (env_or "PATH" "")?
+    match (resolve_sys_bin "rm" path_env "/bin/rm" "/usr/bin/rm")?
+    | Some rm_bin =>
+      let _ := exec_with rm_bin ["-rf", "--", work] "" [] ""
+      Ok ()
+    | None => Ok ()
 
 def read_cmdline_script (u : ()) : Result (Option Str) IoError :=
   match read_file "/proc/self/cmdline"
@@ -227,6 +285,10 @@ def run_cmd_comb (prog : Str) (argv : Vec Str ?) (env_pairs : Vec (Str, Str) ?) 
 
 def is_safe_prog_name (name : Str) : Bool :=
   name != "" && !str_contains name ".." && !str_contains name "/"
+
+def out_file_stem (base : Str) : Str :=
+  let blen := (str_split base "").len
+  if blen >= 4 then safe_slice base 0 (blen - 4) else ""
 
 def isqrt_yaml_text (u : ()) : Str :=
   str_join "\n" [
@@ -373,12 +435,9 @@ def run_prove_body (work : Str) (here : Str) (version : Str) (fresh : Bool) (qui
         pass_cnt := pass_cnt + 1
 
         let (_, rver) := (run_cmd_comb ruchy_bin ["--version"] base_env)?
-        let (ok_v, msg_v) := eval_check_eq "ruchy --version" (cat2 "ruchy " version) rver
-        let _ := (print msg_v)?
-        if ok_v then
-          pass_cnt := pass_cnt + 1
-        else
-          fail_cnt := fail_cnt + 1
+        let (p0, f0) := (record_check (eval_check_eq "ruchy --version" (cat2 "ruchy " version) rver) pass_cnt fail_cnt)?
+        pass_cnt := p0
+        fail_cnt := f0
 
         let _ := (show_section "2. Zero third-party crates (published lockfile)")?
         let crate_file := path_join work (cat3 "ruchy-" version ".crate")
@@ -415,19 +474,17 @@ def run_prove_body (work : Str) (here : Str) (version : Str) (fresh : Bool) (qui
                   let ln_len := (str_split ln "").len
                   if ln_len >= 9 then
                     let nm := safe_slice ln 8 (ln_len - 1)
-                    names_acc := if names_acc == "" then nm else cat3 names_acc "\n" nm
+                    let nm_disp := if nm == "" then "<empty>" else nm
+                    names_acc := if names_acc == "" then nm_disp else cat3 names_acc "\n" nm_disp
                     if nm != "ruchy" && !str_starts_with nm "aprender-" then
-                      third := if third == "" then nm else cat3 third "," nm
+                      third := if third == "" then nm_disp else cat3 third "," nm_disp
                     else ()
                   else ()
                 else ()
               let _ := (show_text_block quiet "grep \"^name\" Cargo.lock" names_acc "" "")?
-              let (ok_l, msg_l) := eval_check_eq "no third-party crates in Cargo.lock" "" third
-              let _ := (print msg_l)?
-              if ok_l then
-                pass_cnt := pass_cnt + 1
-              else
-                fail_cnt := fail_cnt + 1
+              let (pl, fl) := (record_check (eval_check_eq "no third-party crates in Cargo.lock" "" third) pass_cnt fail_cnt)?
+              pass_cnt := pl
+              fail_cnt := fl
             else
               let _ := (print "FAIL  Cargo.lock not shipped in the crate")?
               fail_cnt := fail_cnt + 1
@@ -437,20 +494,21 @@ def run_prove_body (work : Str) (here : Str) (version : Str) (fresh : Bool) (qui
             let entries := (list_dir corpus_dir)?
             let mut progs := fill entries.len ""
             let mut pcnt : Nat := 0
+            let mut has_bad_prog := false
             let mut bad_prog := ""
             for i in 0 .. entries.len do
               let base := path_basename entries[i]
               if str_ends_with base ".out" then
-                let blen := (str_split base "").len
-                let stem := if blen >= 4 then safe_slice base 0 (blen - 4) else ""
+                let stem := out_file_stem base
                 if !is_safe_prog_name stem then
+                  has_bad_prog := true
                   bad_prog := stem
                 else
                   progs[pcnt] := stem
                   pcnt := pcnt + 1
               else ()
 
-            if bad_prog != "" then
+            if has_bad_prog then
               let _ := (eprint (cat2 "bad program name: " bad_prog))?
               Ok 2
             else
@@ -464,12 +522,9 @@ def run_prove_body (work : Str) (here : Str) (version : Str) (fresh : Bool) (qui
                   let exists := match is_file fp | Ok b => b | Err _ => false
                   if exists then
                     let (_, got) := (run_cmd_comb ruchy_bin ["run", fp] base_env)?
-                    let (ok_r, msg_r) := eval_check_eq (cat4 "run " p "." sk) want got
-                    let _ := (print msg_r)?
-                    if ok_r then
-                      pass_cnt := pass_cnt + 1
-                    else
-                      fail_cnt := fail_cnt + 1
+                    let (pr, fr) := (record_check (eval_check_eq (cat4 "run " p "." sk) want got) pass_cnt fail_cnt)?
+                    pass_cnt := pr
+                    fail_cnt := fr
                   else ()
 
               let calls_en := path_join corpus_dir "calls.en"
@@ -491,8 +546,8 @@ def run_prove_body (work : Str) (here : Str) (version : Str) (fresh : Bool) (qui
                   let fp := path_join corpus_dir (cat3 p "." sk)
                   let exists := match is_file fp | Ok b => b | Err _ => false
                   if exists then
-                    let (_, ir_out) := (run_cmd_comb ruchy_bin ["ir", fp] base_env)?
-                    let h := sha256_str ir_out
+                    let (_, ir_out, ir_err) := (exec_with ruchy_bin ["ir", fp] "" base_env "")?
+                    let h := sha256_str (cat2 ir_out ir_err)
                     if p == "calls" && !quiet then
                       let _ := (print (cat3 "  $ ruchy ir corpus/calls." sk " | sha256sum"))?
                       let _ := (print (cat2 "  | " h))?
@@ -505,53 +560,23 @@ def run_prove_body (work : Str) (here : Str) (version : Str) (fresh : Bool) (qui
                     seen := seen + 1
                   else ()
                 let uniq_s := if seen == 0 then "0" else if all_same then "1" else "2+"
-                let (ok_ir, msg_ir) := eval_check_eq (cat2 "IR identical across syntaxes: " p) "1" uniq_s
-                let _ := (print msg_ir)?
-                if ok_ir then
-                  pass_cnt := pass_cnt + 1
-                else
-                  fail_cnt := fail_cnt + 1
+                let (pir, fir) := (record_check (eval_check_eq (cat2 "IR identical across syntaxes: " p) "1" uniq_s) pass_cnt fail_cnt)?
+                pass_cnt := pir
+                fail_cnt := fir
 
               let _ := (show_section "5. README quick start")?
               let (_, q1) := (run_cmd_comb ruchy_bin ["run", path_join corpus_dir "calls.ruchy"] base_env)?
-              let (ok_q1, msg_q1) := eval_check_eq "README: calls.ruchy prints 196418" "196418" q1
-              let _ := (print msg_q1)?
-              if ok_q1 then
-                pass_cnt := pass_cnt + 1
-              else
-                fail_cnt := fail_cnt + 1
-
+              let (pq1, fq1) := (record_check (eval_check_eq "README: calls.ruchy prints 196418" "196418" q1) pass_cnt fail_cnt)?
               let (_, q2) := (run_cmd_comb ruchy_bin ["run", path_join corpus_dir "calls.yaml"] base_env)?
-              let (ok_q2, msg_q2) := eval_check_eq "README: calls.yaml prints 196418" "196418" q2
-              let _ := (print msg_q2)?
-              if ok_q2 then
-                pass_cnt := pass_cnt + 1
-              else
-                fail_cnt := fail_cnt + 1
-
+              let (pq2, fq2) := (record_check (eval_check_eq "README: calls.yaml prints 196418" "196418" q2) pq1 fq1)?
               let (q3_rc, _) := (run_cmd_comb ruchy_bin ["check", path_join corpus_dir "loop.ruchy"] base_env)?
-              let (ok_q3, msg_q3) := eval_check_eq "README: check loop.ruchy exits 0" "0" (int_to_str q3_rc)
-              let _ := (print msg_q3)?
-              if ok_q3 then
-                pass_cnt := pass_cnt + 1
-              else
-                fail_cnt := fail_cnt + 1
-
+              let (pq3, fq3) := (record_check (eval_check_eq "README: check loop.ruchy exits 0" "0" (int_to_str q3_rc)) pq2 fq2)?
               let (_, q4) := (run_cmd_comb ruchy_bin ["prove", path_join corpus_dir "vector.ruchy"] base_env)?
-              let (ok_q4, msg_q4) := eval_check_has "README: prove vector.ruchy lists obligations" "obligations" q4
-              let _ := (print msg_q4)?
-              if ok_q4 then
-                pass_cnt := pass_cnt + 1
-              else
-                fail_cnt := fail_cnt + 1
-
+              let (pq4, fq4) := (record_check (eval_check_has "README: prove vector.ruchy lists obligations" "obligations" q4) pq3 fq3)?
               let (_, q5) := (run_cmd_comb ruchy_bin ["prove", path_join corpus_dir "calls.ruchy"] base_env)?
-              let (ok_q5, msg_q5) := eval_check_has "prove is honest without Lean (calls)" "0 proven" q5
-              let _ := (print msg_q5)?
-              if ok_q5 then
-                pass_cnt := pass_cnt + 1
-              else
-                fail_cnt := fail_cnt + 1
+              let (pq5, fq5) := (record_check (eval_check_has "prove is honest without Lean (calls)" "0 proven" q5) pq4 fq4)?
+              pass_cnt := pq5
+              fail_cnt := fq5
               let _ := (show_text_block quiet "ruchy prove corpus/calls.ruchy" q5 strip_src strip_adv)?
 
               let _ := (show_section "6. Transpile -> rustc -O -> same output as interpreter (or honest refusal)")?
@@ -570,30 +595,19 @@ def run_prove_body (work : Str) (here : Str) (version : Str) (fresh : Bool) (qui
                   let (rrc, _, rerr) := (exec_with "rustc" ["-O", "--edition", "2021", rs_file, "-o", bin_file] "" base_env "")?
                   if rrc == 0 then
                     let (_, bin_out) := (run_cmd_comb bin_file [] base_env)?
-                    let (ok_m, msg_m) := eval_check_eq (cat3 "transpiled " p " matches interpreter") want bin_out
-                    let _ := (print msg_m)?
-                    if ok_m then
-                      pass_cnt := pass_cnt + 1
-                    else
-                      fail_cnt := fail_cnt + 1
+                    let (pm, fm) := (record_check (eval_check_eq (cat3 "transpiled " p " matches interpreter") want bin_out) pass_cnt fail_cnt)?
                     matched := matched + 1
-                    let (ok_u, msg_u) := eval_check_has (cat3 "transpiled " p " forbids unsafe") "#![forbid(unsafe_code)]" (head_lines tout 3)
-                    let _ := (print msg_u)?
-                    if ok_u then
-                      pass_cnt := pass_cnt + 1
-                    else
-                      fail_cnt := fail_cnt + 1
+                    let (pu, fu) := (record_check (eval_check_has (cat3 "transpiled " p " forbids unsafe") "#![forbid(unsafe_code)]" (head_lines tout 3)) pm fm)?
+                    pass_cnt := pu
+                    fail_cnt := fu
                   else
                     let _ := (print (cat4 "FAIL  rustc failed on transpiled " p ": " (head_lines rerr 3)))?
                     fail_cnt := fail_cnt + 1
                 else
                   let _ := (write_file (path_join rs_dir (cat2 p ".err")) terr)?
-                  let (ok_rf, msg_rf) := eval_check_has (cat3 "transpile " p " refused honestly") "not yet written as Rust" terr
-                  let _ := (print msg_rf)?
-                  if ok_rf then
-                    pass_cnt := pass_cnt + 1
-                  else
-                    fail_cnt := fail_cnt + 1
+                  let (prf, frf) := (record_check (eval_check_has (cat3 "transpile " p " refused honestly") "not yet written as Rust" terr) pass_cnt fail_cnt)?
+                  pass_cnt := prf
+                  fail_cnt := frf
                   refused := refused + 1
               let _ := (print (cat4 "transpiled and matched: " (nat_to_str matched) ", refused: " (nat_to_str refused)))?
 
@@ -629,18 +643,10 @@ def run_prove_body (work : Str) (here : Str) (version : Str) (fresh : Bool) (qui
               for fi in 0 .. fault_cases.len do
                 let (label, fp, msg_needle) := fault_cases[fi]
                 let (frc, fout) := (run_cmd_comb ruchy_bin ["run", fp] base_env)?
-                let (ok_f1, msg_f1) := eval_check_eq (cat2 label ": exit 3") "3" (int_to_str frc)
-                let _ := (print msg_f1)?
-                if ok_f1 then
-                  pass_cnt := pass_cnt + 1
-                else
-                  fail_cnt := fail_cnt + 1
-                let (ok_f2, msg_f2) := eval_check_has (cat2 label ": message") msg_needle fout
-                let _ := (print msg_f2)?
-                if ok_f2 then
-                  pass_cnt := pass_cnt + 1
-                else
-                  fail_cnt := fail_cnt + 1
+                let (pf1, ff1) := (record_check (eval_check_eq (cat2 label ": exit 3") "3" (int_to_str frc)) pass_cnt fail_cnt)?
+                let (pf2, ff2) := (record_check (eval_check_has (cat2 label ": message") msg_needle fout) pf1 ff1)?
+                pass_cnt := pf2
+                fail_cnt := ff2
                 let _ := (show_text_block quiet (cat3 "ruchy run " (path_basename fp) "   (exit 3)") fout strip_src strip_adv)?
 
               let trans_faults := [
@@ -649,24 +655,24 @@ def run_prove_body (work : Str) (here : Str) (version : Str) (fresh : Bool) (qui
               ]
               for ti in 0 .. trans_faults.len do
                 let (tname, tfp, tneedle) := trans_faults[ti]
-                let (_, trs, _) := (exec_with ruchy_bin ["transpile", tfp] "" base_env "")?
-                let trs_p := path_join adv_dir (cat2 tname ".rs")
-                let tbin_p := path_join adv_dir (cat2 tname ".bin")
-                let _ := (write_file trs_p trs)?
-                let _ := (exec_with "rustc" ["-O", "--edition", "2021", trs_p, "-o", tbin_p] "" base_env "")?
-                let (trc2, tout2) := (run_cmd_comb tbin_p [] base_env)?
-                let (ok_t1, msg_t1) := eval_check_eq (cat3 "transpiled " tname ": exit 3") "3" (int_to_str trc2)
-                let _ := (print msg_t1)?
-                if ok_t1 then
-                  pass_cnt := pass_cnt + 1
-                else
+                let (tr_rc, trs, tr_err) := (exec_with ruchy_bin ["transpile", tfp] "" base_env "")?
+                if tr_rc != 0 then
+                  let _ := (print (cat4 "FAIL  transpile " tname " failed: " (head_lines tr_err 3)))?
                   fail_cnt := fail_cnt + 1
-                let (ok_t2, msg_t2) := eval_check_has (cat3 "transpiled " tname ": same message") tneedle tout2
-                let _ := (print msg_t2)?
-                if ok_t2 then
-                  pass_cnt := pass_cnt + 1
                 else
-                  fail_cnt := fail_cnt + 1
+                  let trs_p := path_join adv_dir (cat2 tname ".rs")
+                  let tbin_p := path_join adv_dir (cat2 tname ".bin")
+                  let _ := (write_file trs_p trs)?
+                  let (rc_rc, _, rc_err) := (exec_with "rustc" ["-O", "--edition", "2021", trs_p, "-o", tbin_p] "" base_env "")?
+                  if rc_rc != 0 then
+                    let _ := (print (cat4 "FAIL  rustc failed on transpiled " tname ": " (head_lines rc_err 3)))?
+                    fail_cnt := fail_cnt + 1
+                  else
+                    let (trc2, tout2) := (run_cmd_comb tbin_p [] base_env)?
+                    let (pt1, ft1) := (record_check (eval_check_eq (cat3 "transpiled " tname ": exit 3") "3" (int_to_str trc2)) pass_cnt fail_cnt)?
+                    let (pt2, ft2) := (record_check (eval_check_has (cat3 "transpiled " tname ": same message") tneedle tout2) pt1 ft1)?
+                    pass_cnt := pt2
+                    fail_cnt := ft2
 
               let _ := (show_section "8. YAML with a contract")?
               let isqrt_txt := isqrt_yaml_text ()
@@ -686,34 +692,16 @@ def run_prove_body (work : Str) (here : Str) (version : Str) (fresh : Bool) (qui
               else ()
               let _ := (write_file isqrt_bad_p (str_replace isqrt_txt "isqrt 1000000" "isqrt (0 - 5)"))?
               let (_, igood) := (run_cmd_comb ruchy_bin ["run", isqrt_p] base_env)?
-              let (ok_ig, msg_ig) := eval_check_eq "YAML contract holds: isqrt 1000000 = 1000" "1000" igood
-              let _ := (print msg_ig)?
-              if ok_ig then
-                pass_cnt := pass_cnt + 1
-              else
-                fail_cnt := fail_cnt + 1
+              let (pig, fig) := (record_check (eval_check_eq "YAML contract holds: isqrt 1000000 = 1000" "1000" igood) pass_cnt fail_cnt)?
               let _ := (show_text_block quiet "cat isqrt.yaml" isqrt_txt "" "")?
               let _ := (show_text_block quiet "ruchy run isqrt.yaml" igood strip_src strip_adv)?
 
               let (ib_rc, ib_out) := (run_cmd_comb ruchy_bin ["run", isqrt_bad_p] base_env)?
-              let (ok_ib1, msg_ib1) := eval_check_eq "YAML contract broken: exit 3" "3" (int_to_str ib_rc)
-              let _ := (print msg_ib1)?
-              if ok_ib1 then
-                pass_cnt := pass_cnt + 1
-              else
-                fail_cnt := fail_cnt + 1
-              let (ok_ib2, msg_ib2) := eval_check_has "YAML contract broken: message" "does not hold" ib_out
-              let _ := (print msg_ib2)?
-              if ok_ib2 then
-                pass_cnt := pass_cnt + 1
-              else
-                fail_cnt := fail_cnt + 1
-              let (ok_ib3, msg_ib3) := eval_check_has "YAML contract broken: names the requires clause" "requires" ib_out
-              let _ := (print msg_ib3)?
-              if ok_ib3 then
-                pass_cnt := pass_cnt + 1
-              else
-                fail_cnt := fail_cnt + 1
+              let (pib1, fib1) := (record_check (eval_check_eq "YAML contract broken: exit 3" "3" (int_to_str ib_rc)) pig fig)?
+              let (pib2, fib2) := (record_check (eval_check_has "YAML contract broken: message" "does not hold" ib_out) pib1 fib1)?
+              let (pib3, fib3) := (record_check (eval_check_has "YAML contract broken: names the requires clause" "requires" ib_out) pib2 fib2)?
+              pass_cnt := pib3
+              fail_cnt := fib3
 
               let _ := (show_section "9. Bad input is rejected with a located error (exit 1)")?
               let bad_cases := [
@@ -729,19 +717,13 @@ def run_prove_body (work : Str) (here : Str) (version : Str) (fresh : Bool) (qui
                 let bfp := path_join adv_dir fname
                 let _ := (write_file bfp content)?
                 let (brc, bout) := (run_cmd_comb ruchy_bin [subcmd, bfp] base_env)?
-                let (ok_b1, msg_b1) := eval_check_eq (cat2 blabel ": exit 1") "1" (int_to_str brc)
-                let _ := (print msg_b1)?
-                if ok_b1 then
-                  pass_cnt := pass_cnt + 1
-                else
-                  fail_cnt := fail_cnt + 1
+                let (pb1, fb1) := (record_check (eval_check_eq (cat2 blabel ": exit 1") "1" (int_to_str brc)) pass_cnt fail_cnt)?
+                pass_cnt := pb1
+                fail_cnt := fb1
                 if bneedle != "" then
-                  let (ok_b2, msg_b2) := eval_check_has (cat2 blabel ": message") bneedle bout
-                  let _ := (print msg_b2)?
-                  if ok_b2 then
-                    pass_cnt := pass_cnt + 1
-                  else
-                    fail_cnt := fail_cnt + 1
+                  let (pb2, fb2) := (record_check (eval_check_has (cat2 blabel ": message") bneedle bout) pass_cnt fail_cnt)?
+                  pass_cnt := pb2
+                  fail_cnt := fb2
                 else ()
                 let _ := (show_text_block quiet (cat4 "ruchy " subcmd " " fname) bout strip_src strip_adv)?
 
@@ -750,18 +732,10 @@ def run_prove_body (work : Str) (here : Str) (version : Str) (fresh : Bool) (qui
               let para_src := "define fib that takes n as Int and gives Int as\n  if n is smaller than 2 then n else (fib of n minus 1) plus (fib of n minus 2)\ndefine main giving Int as fib of 27\n"
               let _ := (write_file para_p para_src)?
               let (prc, pout) := (run_cmd_comb ruchy_bin ["run", para_p] base_env)?
-              let (ok_p1, msg_p1) := eval_check_eq "free-form English paraphrase is rejected: exit 1" "1" (int_to_str prc)
-              let _ := (print msg_p1)?
-              if ok_p1 then
-                pass_cnt := pass_cnt + 1
-              else
-                fail_cnt := fail_cnt + 1
-              let (ok_p2, msg_p2) := eval_check_has "free-form English: message" "cannot be read as the English form" pout
-              let _ := (print msg_p2)?
-              if ok_p2 then
-                pass_cnt := pass_cnt + 1
-              else
-                fail_cnt := fail_cnt + 1
+              let (pp1, fp1) := (record_check (eval_check_eq "free-form English paraphrase is rejected: exit 1" "1" (int_to_str prc)) pass_cnt fail_cnt)?
+              let (pp2, fp2) := (record_check (eval_check_has "free-form English: message" "cannot be read as the English form" pout) pp1 fp1)?
+              pass_cnt := pp2
+              fail_cnt := fp2
               let _ := (show_text_block quiet "ruchy run para.en" pout strip_src strip_adv)?
 
               let _ := (show_section "Summary")?
@@ -800,7 +774,8 @@ def self_test_body (tmp : Str) : Result Int IoError :=
     "rustc 0.99.0 (000000000 2024-01-01)",
     "",
     "malformed-version",
-    "rustc 1..0"
+    "rustc 1..0",
+    "rustc 1.99999999999999999999.0"
   ]
   for i in 0 .. neg_vers.len do
     let ok_v := (rust_ok_with_env rust_path [("FAKE_RUSTC_VERSION", neg_vers[i])] 91)?
@@ -808,11 +783,30 @@ def self_test_body (tmp : Str) : Result Int IoError :=
       msrv_ok := false
     else ()
 
+  -- Overflow guard direct check (must return None, never fault)
+  let ovf_ok := match parse_rustc_minor "rustc 1.99999999999999999999.0"
+    | None => true
+    | Some _ => false
+  if !ovf_ok then
+    msrv_ok := false
+  else ()
+
   -- Missing cargo/rustc in empty dir MUST fail
   let empty_dir := path_join tmp "empty-bin"
   let _ := (mkdir_p empty_dir)?
   let ok_missing_rust := (rust_ok_with_env empty_dir [] 91)?
   if ok_missing_rust then
+    msrv_ok := false
+  else ()
+
+  -- rustc-only dir (missing cargo alone) MUST fail
+  let rustc_only := path_join tmp "rustc-only"
+  let _ := (mkdir_p rustc_only)?
+  let ro_rustc := path_join rustc_only "rustc"
+  let _ := (write_file ro_rustc "#!/bin/sh\nprintf '%s\\n' \"${FAKE_RUSTC_VERSION:-}\"\n")?
+  let _ := (chmod_mode ro_rustc 493)?
+  let ok_no_cargo := (rust_ok_with_env rustc_only [("FAKE_RUSTC_VERSION", "rustc 1.91.0 (000000000 2025-10-30)")] 91)?
+  if ok_no_cargo then
     msrv_ok := false
   else ()
 
@@ -849,39 +843,54 @@ def self_test_body (tmp : Str) : Result Int IoError :=
         let _ := (eprint (cat4 "FAIL: missing cc control failed: rc=" (int_to_str rc_cc) " err=" err_cc))?
         Ok 1
       else
-        -- 3. CLI help & unknown argument controls
-        let (rc_h, out_h, _) := (exec_with ruchy_bin ["run", script_path, "--", "--help"] "" [] "")?
-        let (rc_u, _, err_u) := (exec_with ruchy_bin ["run", script_path, "--", "--unknown-flag"] "" [] "")?
-        let (rc_e, _, err_e) := (exec_with ruchy_bin ["run", script_path, "--", "extra1", "extra2"] "" [] "")?
-        if rc_h != 0 || !str_contains out_h "usage:" then
-          let _ := (eprint (cat4 "FAIL: --help control failed: rc=" (int_to_str rc_h) " out=" out_h))?
-          Ok 1
-        else if rc_u != 2 || !str_contains err_u "usage:" then
-          let _ := (eprint (cat4 "FAIL: unknown flag control failed: rc=" (int_to_str rc_u) " err=" err_u))?
-          Ok 1
-        else if rc_e != 2 || !str_contains err_e "usage:" then
-          let _ := (eprint (cat4 "FAIL: extra args control failed: rc=" (int_to_str rc_e) " err=" err_e))?
+        let leaked := (list_dir st_work)?
+        if leaked.len != 0 then
+          let _ := (eprint (cat2 "FAIL: WORK_BASE leaked temp subdirs: " (nat_to_str leaked.len)))?
           Ok 1
         else
-          -- 4. Anti-vacuity & check-failure negative control
-          let (p1, m1) := eval_check_eq "positive-eq" "ok" "ok"
-          let (p2, m2) := eval_check_has "positive-has" "sub" "prefix-sub-suffix"
-          let (n1, mn1) := eval_check_eq "negative-eq" "expected" "actual"
-          let (n2, mn2) := eval_check_has "negative-has" "needle" "haystack"
-          let checks_ok := p1 && p2 && !n1 && !n2
-            && str_contains m1 "PASS  positive-eq"
-            && str_contains m2 "PASS  positive-has"
-            && str_contains mn1 "FAIL  negative-eq"
-            && str_contains mn2 "FAIL  negative-has"
-            && verdict_exit_code 2 0 == 0
-            && verdict_exit_code 2 2 == 1
-            && verdict_exit_code 0 0 == 1
-          if !checks_ok then
-            let _ := (eprint "FAIL: check-failure / anti-vacuity verdict control failed")?
+          -- 3. CLI help & unknown argument controls
+          let (rc_h, out_h, _) := (exec_with ruchy_bin ["run", script_path, "--", "--help"] "" [] "")?
+          let (rc_u, _, err_u) := (exec_with ruchy_bin ["run", script_path, "--", "--unknown-flag"] "" [] "")?
+          let (rc_e, _, err_e) := (exec_with ruchy_bin ["run", script_path, "--", "extra1", "extra2"] "" [] "")?
+          if rc_h != 0 || !str_contains out_h "usage:" then
+            let _ := (eprint (cat4 "FAIL: --help control failed: rc=" (int_to_str rc_h) " out=" out_h))?
+            Ok 1
+          else if rc_u != 2 || !str_contains err_u "usage:" then
+            let _ := (eprint (cat4 "FAIL: unknown flag control failed: rc=" (int_to_str rc_u) " err=" err_u))?
+            Ok 1
+          else if rc_e != 2 || !str_contains err_e "usage:" then
+            let _ := (eprint (cat4 "FAIL: extra args control failed: rc=" (int_to_str rc_e) " err=" err_e))?
             Ok 1
           else
-            let _ := (print "SELF-TEST OK: prove-ruchy-5.ruchy self-test passed")?
-            Ok 0
+            -- 4. Anti-vacuity, empty-stem rejection, cleanup guard & check-failure verdict control
+            let (p1, m1) := eval_check_eq "positive-eq" "ok" "ok"
+            let (p2, m2) := eval_check_has "positive-has" "sub" "prefix-sub-suffix"
+            let (n1, mn1) := eval_check_eq "negative-eq" "expected" "actual"
+            let (n2, mn2) := eval_check_has "negative-has" "needle" "haystack"
+            let stem_ok := is_safe_prog_name "calls"
+              && !is_safe_prog_name ""
+              && !is_safe_prog_name (out_file_stem ".out")
+              && !is_safe_prog_name ".."
+              && !is_safe_prog_name "a/b"
+            let guard_ok := is_safe_work_cleanup "/tmp/base/prove-ruchy.1" "/tmp/base"
+              && !is_safe_work_cleanup "/" "/tmp/base"
+              && !is_safe_work_cleanup "." "/tmp/base"
+              && !is_safe_work_cleanup "/tmp/base/../etc" "/tmp/base"
+              && !is_safe_work_cleanup "/other/prove-ruchy.1" "/tmp/base"
+            let checks_ok := p1 && p2 && !n1 && !n2 && stem_ok && guard_ok
+              && str_contains m1 "PASS  positive-eq"
+              && str_contains m2 "PASS  positive-has"
+              && str_contains mn1 "FAIL  negative-eq"
+              && str_contains mn2 "FAIL  negative-has"
+              && verdict_exit_code 2 0 == 0
+              && verdict_exit_code 2 2 == 1
+              && verdict_exit_code 0 0 == 1
+            if !checks_ok then
+              let _ := (eprint "FAIL: check-failure / anti-vacuity / guard control failed")?
+              Ok 1
+            else
+              let _ := (print "SELF-TEST OK: prove-ruchy-5.ruchy self-test passed")?
+              Ok 0
 
 def self_test (u : ()) : Result Int IoError :=
   let tmp := (mktemp_dir "prove-ruchy-st")?
@@ -909,15 +918,14 @@ def run_main (u : ()) : Result Int IoError :=
     let work_base := (env_or "WORK_BASE" "")?
     if work_base != "" then
       let _ := (mkdir_p work_base)?
-      let stamp := nat_to_str (now_epoch_ms ())?
-      let work := path_join work_base (cat2 "prove-ruchy-" stamp)
-      let _ := (mkdir_p work)?
+      let canon_base := (realpath work_base)?
+      let work := (create_exclusive_work_dir canon_base)?
       let res := run_prove_body work here version fresh quiet
       if keep then
         let _ := print (cat2 "work dir kept: " work)
         res
       else
-        let _ := exec "rm" ["-rf", "--", work]
+        let _ := cleanup_work_dir work canon_base
         res
     else
       let work := (mktemp_dir "prove-ruchy")?
