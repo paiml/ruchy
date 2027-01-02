@@ -1,0 +1,426 @@
+-- What Ruchy costs, in measures that repeat: the size of the binary, and how
+-- many instructions `valgrind` counts for building Ruchy, for compiling a fixed
+-- set of programs and for running them. No clock is read.
+-- Pure Ruchy counterpart to scripts/measure-caps.sh.
+--
+--   ruchy run scripts/measure-caps.ruchy -- OUT.tsv
+--   ruchy run scripts/measure-caps.ruchy -- --one <kind>:<prog>
+--   ruchy run scripts/measure-caps.ruchy -- --self-test
+
+def cat2 (a : Str) (b : Str) : Str :=
+  str_join "" [a, b]
+
+def cat3 (a : Str) (b : Str) (c : Str) : Str :=
+  str_join "" [a, b, c]
+
+def cat4 (a : Str) (b : Str) (c : Str) (d : Str) : Str :=
+  str_join "" [a, b, c, d]
+
+def cat5 (a : Str) (b : Str) (c : Str) (d : Str) (e : Str) : Str :=
+  str_join "" [a, b, c, d, e]
+
+def is_digit (c : Str) : Bool :=
+  c == "0" || c == "1" || c == "2" || c == "3" || c == "4" || c == "5" || c == "6" || c == "7" || c == "8" || c == "9"
+
+def is_pos_int_str (s : Str) : Bool :=
+  let cs := str_split s ""
+  if cs.len == 0 then
+    false
+  else if cs[0] == "0" || !is_digit cs[0] then
+    false
+  else
+    let mut ok := true
+    for i in 1 .. cs.len do
+      if !is_digit cs[i] then
+        ok := false
+      else ()
+    ok
+
+def parse_pos_int (s : Str) : Option Int :=
+  if !is_pos_int_str s then
+    None
+  else
+    match parse_int s
+    | Ok n => if n > 0 then Some n else None
+    | Err _ => None
+
+def last_ws_token (line : Str) : Str :=
+  let t := str_trim line
+  let cs := str_split t ""
+  if cs.len == 0 then
+    ""
+  else
+    let mut i : Nat := cs.len
+    while i > 0 && cs[i - 1] != " " && cs[i - 1] != "\t" do
+      i := i - 1
+    str_slice t i cs.len
+
+def is_irefs_line (line : Str) : Bool :=
+  if !str_contains line "refs:" then
+    false
+  else
+    let parts := str_split line "refs:"
+    let left := str_trim parts[0]
+    str_ends_with left " I" || left == "I"
+
+def parse_irefs_text (machine : Str) (name : Str) (log_text : Str) : Option Str :=
+  let lines := str_lines log_text
+  let mut found := ""
+  let mut count : Nat := 0
+  let mut bad := false
+  for i in 0 .. lines.len do
+    let line := lines[i]
+    if is_irefs_line line then
+      let raw := str_replace (last_ws_token line) "," ""
+      match parse_pos_int raw
+      | Some n =>
+        found := cat5 machine "\t" name "\t" (int_to_str n)
+        count := count + 1
+      | None =>
+        bad := true
+    else ()
+  if !bad && count == 1 then
+    Some (cat2 found "\n")
+  else
+    None
+
+def parse_irefs_log (machine : Str) (name : Str) (log_path : Str) (out_path : Str) : Result Int IoError :=
+  let log_text := (read_file log_path)?
+  match parse_irefs_text machine name log_text
+  | None => Ok 1
+  | Some row =>
+    let _ := (write_file out_path row)?
+    Ok 0
+
+def scale_round_line (line : Str) : Option Str :=
+  let marker := "for round in 0.."
+  if !str_contains line marker then
+    None
+  else
+    let parts := str_split line marker
+    if parts.len != 2 then
+      None
+    else
+      let after := parts[1]
+      let do_parts := str_split after " do"
+      if do_parts.len < 2 then
+        None
+      else
+        let num_str := do_parts[0]
+        match parse_pos_int num_str
+        | None => None
+        | Some n =>
+          let scaled := n / 20
+          if scaled <= 0 then
+            None
+          else
+            let rest := str_slice after num_str.len after.len
+            Some (cat4 parts[0] marker (int_to_str scaled) rest)
+
+def scale_jit_rounds_text (src_text : Str) : Option Str :=
+  let lines := str_lines src_text
+  let mut out := fill lines.len ""
+  let mut matches : Nat := 0
+  let mut bad := false
+  for i in 0 .. lines.len do
+    let line := lines[i]
+    if str_contains line "for round in 0.." then
+      match scale_round_line line
+      | Some rep =>
+        out[i] := rep
+        matches := matches + 1
+      | None =>
+        bad := true
+    else
+      out[i] := line
+  if bad || matches != 1 then
+    None
+  else
+    Some (cat2 (str_join "\n" out) "\n")
+
+def scale_jit_rounds_file (src_path : Str) (dst_path : Str) : Result Int IoError :=
+  let src_text := (read_file src_path)?
+  match scale_jit_rounds_text src_text
+  | None => Ok 1
+  | Some scaled =>
+    let _ := (write_file dst_path scaled)?
+    Ok 0
+
+def print_tail_lines (text : Str) (max_lines : Nat) : Result () IoError :=
+  let lines := str_lines text
+  let start := if lines.len > max_lines then lines.len - max_lines else 0
+  for i in start .. lines.len do
+    let _ := (eprint lines[i])?
+  Ok ()
+
+def count_cmd (work : Str) (machine : Str) (sysroot : Str) (name : Str) (cmd_args : Vec Str ?) : Result Int IoError :=
+  let log_path := path_join work (cat2 name ".log")
+  let row_path := path_join work (cat2 name ".row")
+  let ld_env := cat2 "LD_LIBRARY_PATH=" (path_join sysroot "lib")
+  let log_flag := cat2 "--log-file=" log_path
+  let base_args := ["-i", "PATH=/usr/bin:/bin", "LC_ALL=C", ld_env, "CARGO_PKG_VERSION=0.0.0", "valgrind", "--tool=cachegrind", "--cache-sim=no", "--cachegrind-out-file=/dev/null", log_flag]
+  let n_args := base_args.len + cmd_args.len
+  let mut argv := fill n_args ""
+  for i in 0 .. base_args.len do
+    argv[i] := base_args[i]
+  for i in 0 .. cmd_args.len do
+    let aidx := base_args.len + i
+    argv[aidx] := cmd_args[i]
+  let (rc, _, err_out) := (exec "env" argv)?
+  if rc != 0 then
+    let _ := (eprint (cat3 "measure-caps: " name " failed"))?
+    let _ := (print_tail_lines err_out 5)?
+    match read_file log_path
+    | Ok log_body =>
+      let _ := (print_tail_lines log_body 5)?
+      Ok 1
+    | Err _ => Ok 1
+  else
+    parse_irefs_log machine name log_path row_path
+
+def measure_one (spec : Str) : Result Int IoError :=
+  let work := (env_var "WORK")?
+  let machine := (env_var "MACHINE")?
+  let sysroot := (env_var "SYSROOT")?
+  let rustc := (env_var "RUSTC")?
+  let ruchy := (env_var "RUCHY")?
+  let parts := str_split spec ":"
+  if parts.len != 2 then
+    let _ := (eprint (cat2 "measure-caps: bad --one spec: " spec))?
+    Ok 1
+  else
+    let kind := parts[0]
+    let p := parts[1]
+    let src := cat3 "bench/r4/" p ".ruchy"
+    if kind == "build" then
+      let rmeta := path_join work "libruchy.rmeta"
+      count_cmd work machine sysroot "build-ruchy" [rustc, "--edition", "2021", "--crate-type", "lib", "--crate-name", "ruchy", "--emit=metadata", "-o", rmeta, "src/lib.rs"]
+    else if kind == "transpile" then
+      count_cmd work machine sysroot (cat2 "transpile-" p) [ruchy, "transpile", src]
+    else if kind == "jit" then
+      let jit_src := path_join work (cat2 p ".ruchy")
+      count_cmd work machine sysroot (cat2 "jit-" p) [ruchy, "run", "--engine", "jit", jit_src]
+    else if kind == "rustc" then
+      let rs_src := path_join work (cat2 p ".rs")
+      let obj_out := path_join work (cat2 p ".o")
+      count_cmd work machine sysroot (cat2 "rustc-" p) [rustc, "--edition", "2021", "-O", "-C", "codegen-units=1", "--emit=obj", "-o", obj_out, rs_src]
+    else if kind == "run" then
+      let bin_p := path_join work p
+      count_cmd work machine sysroot (cat2 "run-" p) [bin_p]
+    else
+      let _ := (eprint (cat2 "measure-caps: unknown measure kind: " kind))?
+      Ok 1
+
+def self_test_body (dir : Str) : Result Int IoError :=
+  -- 1. Positive control: I refs: parser strips commas and formats TSV row
+  let valid_log := path_join dir "valid.log"
+  let valid_row := path_join dir "valid.row"
+  let _ := (write_file valid_log "==12345== Cachegrind, a high-precision tracing profiler\n==12345== I   refs:      12,345,678\n")?
+  let r1 := (parse_irefs_log "x86_64" "run-dot-large" valid_log valid_row)?
+  let row1 := (read_file valid_row)?
+  let ok1 := r1 == 0 && row1 == "x86_64\trun-dot-large\t12345678\n"
+
+  -- 2. Negative control / anti-vacuity: missing I refs: line fails
+  let missing_log := path_join dir "missing.log"
+  let missing_row := path_join dir "missing.row"
+  let _ := (write_file missing_log "==12345== Cachegrind finished without counter\n")?
+  let r2 := (parse_irefs_log "x86_64" "run-dot-large" missing_log missing_row)?
+  let ok2 := r2 != 0
+
+  -- 3. Negative control: non-numeric I refs: fails
+  let bad_log := path_join dir "bad.log"
+  let _ := (write_file bad_log "==12345== I   refs:      not-a-number\n")?
+  let r3 := (parse_irefs_log "x86_64" "run-dot-large" bad_log missing_row)?
+  let ok3 := r3 != 0
+
+  -- 4. Positive control: round-scaling transform scales 1-loop input by /20
+  let one_src := path_join dir "one-loop.ruchy"
+  let one_dst := path_join dir "one-loop.scaled.ruchy"
+  let _ := (write_file one_src "fun main() {\n  for round in 0..200 do {\n    let x = round\n  }\n}\n")?
+  let r4 := (scale_jit_rounds_file one_src one_dst)?
+  let scaled4 := (read_file one_dst)?
+  let ok4 := r4 == 0 && str_contains scaled4 "for round in 0..10 do"
+
+  -- 5. Negative control / anti-vacuity: 0-loop input fails
+  let zero_src := path_join dir "zero-loop.ruchy"
+  let zero_dst := path_join dir "zero-loop.scaled.ruchy"
+  let _ := (write_file zero_src "fun main() { let x = 1 }\n")?
+  let r5 := (scale_jit_rounds_file zero_src zero_dst)?
+  let ok5 := r5 != 0
+
+  -- 6. Negative control: 2-loop input fails
+  let two_src := path_join dir "two-loop.ruchy"
+  let two_dst := path_join dir "two-loop.scaled.ruchy"
+  let _ := (write_file two_src "fun main() {\n  for round in 0..200 do { let a = round }\n  for round in 0..400 do { let b = round }\n}\n")?
+  let r6 := (scale_jit_rounds_file two_src two_dst)?
+  let ok6 := r6 != 0
+
+  -- 7. Negative control: loop count < 20 (scales to 0) fails
+  let tiny_src := path_join dir "tiny-loop.ruchy"
+  let tiny_dst := path_join dir "tiny-loop.scaled.ruchy"
+  let _ := (write_file tiny_src "for round in 0..5 do { let a = round }\n")?
+  let r7 := (scale_jit_rounds_file tiny_src tiny_dst)?
+  let ok7 := r7 != 0
+
+  if !ok1 then
+    let _ := (eprint "FAIL: parse_irefs_log positive control failed")?
+    Ok 1
+  else if !ok2 || !ok3 then
+    let _ := (eprint "FAIL: parse_irefs_log negative control failed")?
+    Ok 1
+  else if !ok4 then
+    let _ := (eprint "FAIL: scale_jit_rounds positive control failed")?
+    Ok 1
+  else if !ok5 || !ok6 || !ok7 then
+    let _ := (eprint "FAIL: scale_jit_rounds negative control failed")?
+    Ok 1
+  else
+    let _ := (print "SELF-TEST OK: measure-caps.ruchy self-test passed")?
+    Ok 0
+
+def self_test (u : ()) : Result Int IoError :=
+  let dir := (mktemp_dir "measure-caps-st")?
+  let res := self_test_body dir
+  let _ := remove_temp_dir dir
+  res
+
+def measure_caps_driver_body (work : Str) (out_path : Str) : Result Int IoError :=
+  let toolchain := "+1.95.0"
+  let (mrc, mout, _) := (exec "uname" ["-m"])?
+  if mrc != 0 then
+    let _ := (eprint "measure-caps: uname -m failed")?
+    Ok 1
+  else
+    let machine := str_trim mout
+    let (src_rc, sysroot_out, _) := (exec "rustc" [toolchain, "--print", "sysroot"])?
+    if src_rc != 0 then
+      let _ := (eprint "measure-caps: rustc --print sysroot failed")?
+      Ok 1
+    else
+      let sysroot := str_trim sysroot_out
+      let rustc := path_join (path_join sysroot "bin") "rustc"
+      let target_base := match env_var "CARGO_TARGET_DIR"
+        | Ok d => if str_trim d == "" then "target" else str_trim d
+        | Err _ => "target"
+      let target := path_join target_base "caps"
+      let (brc, _, berr) := (exec "cargo" [toolchain, "build", "--locked", "--release", "--quiet", "--target-dir", target])?
+      if brc != 0 then
+        let _ := (eprint (str_trim berr))?
+        Ok 1
+      else
+        let ruchy := path_join (path_join target "release") "ruchy"
+        let programs := ["dot-large", "fixed-large", "gather-large", "parse-large", "pipeline-large", "stencil-large"]
+        let smalls := ["dot-small", "fixed-small", "gather-small", "parse-small", "pipeline-small", "stencil-small"]
+        let mut prep_ok := true
+        for i in 0 .. programs.len do
+          if prep_ok then
+            let p := programs[i]
+            let src := cat3 "bench/r4/" p ".ruchy"
+            let (trc, tout, terr) := (exec ruchy ["transpile", src])?
+            if trc != 0 then
+              let _ := (eprint (str_trim terr))?
+              prep_ok := false
+            else
+              let rs_path := path_join work (cat2 p ".rs")
+              let _ := (write_file rs_path tout)?
+              let small_src := cat3 "bench/r4/" smalls[i] ".ruchy"
+              let jit_dst := path_join work (cat2 p ".ruchy")
+              let s_rc := (scale_jit_rounds_file small_src jit_dst)?
+              if s_rc != 0 then
+                let _ := (eprint (cat2 "measure-caps: scale_jit_rounds failed for " small_src))?
+                prep_ok := false
+              else
+                let bin_dst := path_join work p
+                let (crc, _, cerr) := (exec rustc ["--edition", "2021", "-O", "-C", "codegen-units=1", "-o", bin_dst, rs_path])?
+                if crc != 0 then
+                  let _ := (eprint (str_trim cerr))?
+                  prep_ok := false
+                else ()
+          else ()
+        if !prep_ok then
+          Ok 1
+        else
+          let mut all_ok := true
+          let b_res := (count_cmd work machine sysroot "build-ruchy" [rustc, "--edition", "2021", "--crate-type", "lib", "--crate-name", "ruchy", "--emit=metadata", "-o", path_join work "libruchy.rmeta", "src/lib.rs"])?
+          if b_res != 0 then
+            all_ok := false
+          else ()
+          let kinds := ["rustc", "jit", "run", "transpile"]
+          for ki in 0 .. kinds.len do
+            for pi in 0 .. programs.len do
+              if all_ok then
+                let kind := kinds[ki]
+                let p := programs[pi]
+                let rc :=
+                  if kind == "rustc" then
+                    (count_cmd work machine sysroot (cat2 "rustc-" p) [rustc, "--edition", "2021", "-O", "-C", "codegen-units=1", "--emit=obj", "-o", path_join work (cat2 p ".o"), path_join work (cat2 p ".rs")])?
+                  else if kind == "jit" then
+                    (count_cmd work machine sysroot (cat2 "jit-" p) [ruchy, "run", "--engine", "jit", path_join work (cat2 p ".ruchy")])?
+                  else if kind == "run" then
+                    (count_cmd work machine sysroot (cat2 "run-" p) [path_join work p])?
+                  else
+                    (count_cmd work machine sysroot (cat2 "transpile-" p) [ruchy, "transpile", cat3 "bench/r4/" p ".ruchy"])?
+                if rc != 0 then
+                  all_ok := false
+                else ()
+              else ()
+          if !all_ok then
+            Ok 1
+          else
+            let bin_sz := (file_size ruchy)?
+            let mut rows := fill 26 ""
+            rows[0] := cat4 machine "\tbinary-bytes\t" (nat_to_str bin_sz) ""
+            let mut r_idx : Nat := 1
+            let b_row := (read_file (path_join work "build-ruchy.row"))?
+            rows[r_idx] := str_trim b_row
+            r_idx := r_idx + 1
+            for ki in 0 .. kinds.len do
+              for pi in 0 .. programs.len do
+                let rpath := path_join work (cat4 kinds[ki] "-" programs[pi] ".row")
+                let rtxt := (read_file rpath)?
+                rows[r_idx] := str_trim rtxt
+                r_idx := r_idx + 1
+            let unsorted := cat2 (str_join "\n" rows) "\n"
+            let (srt_rc, sorted, _) := (exec_with "sort" [] "" [("LC_ALL", "C")] unsorted)?
+            if srt_rc != 0 then
+              let _ := (eprint "measure-caps: sort failed")?
+              Ok 1
+            else
+              let _ := (write_file out_path sorted)?
+              let _ := (print (cat4 "measure-caps: " (nat_to_str r_idx) " measures in " out_path))?
+              Ok 0
+
+def measure_caps_driver (out_path : Str) : Result Int IoError :=
+  if str_trim out_path == "" then
+    let _ := (eprint "usage: scripts/measure-caps.ruchy OUT.tsv")?
+    Ok 2
+  else
+    let (vrc, _, _) := (exec "which" ["valgrind"])?
+    if vrc != 0 then
+      let _ := (eprint "measure-caps: needs valgrind")?
+      Ok 2
+    else
+      let work := (mktemp_dir "measure-caps")?
+      let res := measure_caps_driver_body work out_path
+      let _ := remove_temp_dir work
+      res
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  if argv.len == 1 && argv[0] == "--self-test" then
+    self_test ()
+  else if argv.len == 2 && argv[0] == "--one" then
+    let rc := (measure_one argv[1])?
+    if rc == 0 then Ok 0 else Ok 255
+  else if argv.len == 1 && !str_starts_with argv[0] "-" then
+    measure_caps_driver argv[0]
+  else
+    let _ := (eprint "usage: scripts/measure-caps.ruchy OUT.tsv")?
+    Ok 2
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit code
+  | Err _ =>
+    let _ := eprint "measure-caps: unexpected I/O error"
+    exit 1

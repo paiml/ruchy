@@ -1,0 +1,270 @@
+-- How long CI takes, from GitHub's job records: the seconds of the longest job
+-- of a run, as the median (the lower of the middle two) over the last successful
+-- runs on `main`. Only jobs on GitHub-hosted ubuntu-* machines count.
+-- Pure Ruchy counterpart to scripts/measure-ci-time.sh.
+--
+--   ruchy run scripts/measure-ci-time.ruchy -- OUT.tsv [RUNS]
+--   ruchy run scripts/measure-ci-time.ruchy -- --self-test
+
+def cat2 (a : Str) (b : Str) : Str :=
+  str_join "" [a, b]
+
+def cat3 (a : Str) (b : Str) (c : Str) : Str :=
+  str_join "" [a, b, c]
+
+def cat4 (a : Str) (b : Str) (c : Str) (d : Str) : Str :=
+  str_join "" [a, b, c, d]
+
+def is_digit (c : Str) : Bool :=
+  c == "0" || c == "1" || c == "2" || c == "3" || c == "4" || c == "5" || c == "6" || c == "7" || c == "8" || c == "9"
+
+def is_pos_int_str (s : Str) : Bool :=
+  let cs := str_split s ""
+  if cs.len == 0 then
+    false
+  else if cs[0] == "0" || !is_digit cs[0] then
+    false
+  else
+    let mut ok := true
+    for i in 1 .. cs.len do
+      if !is_digit cs[i] then
+        ok := false
+      else ()
+    ok
+
+def parse_pos_int (s : Str) : Option Int :=
+  if !is_pos_int_str s then
+    None
+  else
+    match parse_int s
+    | Ok n => if n > 0 then Some n else None
+    | Err _ => None
+
+def parse_nonneg_int (s : Str) : Option Int :=
+  let t := str_trim s
+  let cs := str_split t ""
+  if cs.len == 0 then
+    None
+  else if cs.len > 1 && cs[0] == "0" then
+    None
+  else
+    let mut ok := true
+    for i in 0 .. cs.len do
+      if !is_digit cs[i] then
+        ok := false
+      else ()
+    if !ok then
+      None
+    else
+      match parse_int t
+      | Ok n => if n >= 0 then Some n else None
+      | Err _ => None
+
+def sort_ints (xs : Vec Int ?) (n : Nat) : Vec Int ? :=
+  let mut out := fill n 0
+  for i in 0 .. n do
+    out[i] := xs[i]
+  let mut i : Nat := 1
+  while i < n do
+    let key := out[i]
+    let mut j : Nat := i
+    let mut shifting := true
+    while shifting do
+      if j == 0 then
+        shifting := false
+      else if key < out[j - 1] then
+        out[j] := out[j - 1]
+        j := j - 1
+      else
+        shifting := false
+    out[j] := key
+    i := i + 1
+  out
+
+def lower_median (xs : Vec Int ?) (n : Nat) : Option Int :=
+  if n == 0 then
+    None
+  else
+    let sorted := sort_ints xs n
+    let mid : Nat := (n - 1) / 2
+    Some sorted[mid]
+
+def format_ci_row (secs : Int) : Str :=
+  cat3 "github\tlongest-ci-job-seconds\t" (int_to_str secs) "\n"
+
+def run_gh_api (argv : Vec Str ?) : Result (Int, Str, Str) IoError :=
+  match secret_env "GH_TOKEN"
+  | Ok tok => exec_with_secrets "gh" argv "" [] [("GH_TOKEN", tok)] ""
+  | Err _ =>
+    match secret_env "GITHUB_TOKEN"
+    | Ok tok => exec_with_secrets "gh" argv "" [] [("GITHUB_TOKEN", tok)] ""
+    | Err _ => exec "gh" argv
+
+def get_repo (u : ()) : Result Str IoError :=
+  match env_var "GITHUB_REPOSITORY"
+  | Ok r =>
+    let t := str_trim r
+    if t == "" then Ok "paiml/ruchy" else Ok t
+  | Err _ => Ok "paiml/ruchy"
+
+def measure_ci_time (out_path : Str) (runs_str : Str) : Result Int IoError :=
+  if str_trim out_path == "" then
+    let _ := (eprint "usage: scripts/measure-ci-time.ruchy OUT.tsv [RUNS]")?
+    Ok 2
+  else
+    match parse_pos_int runs_str
+    | None =>
+      let _ := (eprint (cat2 "measure-ci-time: invalid RUNS count: " runs_str))?
+      Ok 2
+    | Some _ =>
+      let repo := (get_repo ())?
+      let runs_ep := cat4 "repos/" repo "/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=" runs_str
+      let (rc_ids, out_ids, err_ids) := (run_gh_api ["api", runs_ep, "--jq", ".workflow_runs[].id"])?
+      if rc_ids != 0 then
+        if str_trim err_ids != "" then
+          let _ := (eprint (str_trim err_ids))?
+          Ok 1
+        else
+          let _ := (eprint "measure-ci-time: gh api runs query failed")?
+          Ok 1
+      else
+        let raw_lines := str_lines out_ids
+        let mut ids := fill (raw_lines.len + 1) ""
+        let mut id_n : Nat := 0
+        let mut bad_id := false
+        for i in 0 .. raw_lines.len do
+          let t := str_trim raw_lines[i]
+          if t != "" then
+            match parse_pos_int t
+            | Some _ =>
+              ids[id_n] := t
+              id_n := id_n + 1
+            | None =>
+              bad_id := true
+          else ()
+        if bad_id then
+          let _ := (eprint "measure-ci-time: non-numeric run id from GitHub API")?
+          Ok 1
+        else if id_n == 0 then
+          let _ := (eprint "measure-ci-time: no successful run on main")?
+          Ok 1
+        else
+          let jq_jobs := "[.jobs[] | select(.conclusion == \"success\" and (.labels | any(startswith(\"ubuntu-\")))) | (.completed_at | fromdate) - (.started_at | fromdate)] | max // error(\"no hosted job\")"
+          let mut secs := fill id_n 0
+          let mut sec_n : Nat := 0
+          let mut failed := false
+          let mut fail_msg := ""
+          let mut i : Nat := 0
+          while i < id_n && !failed do
+            let job_ep := cat4 "repos/" repo "/actions/runs/" ids[i]
+            let job_ep_full := cat2 job_ep "/jobs?per_page=100"
+            let (rc_j, out_j, err_j) := (run_gh_api ["api", job_ep_full, "--jq", jq_jobs])?
+            if rc_j != 0 then
+              failed := true
+              fail_msg := if str_trim err_j != "" then str_trim err_j else "measure-ci-time: no hosted job"
+            else
+              match parse_nonneg_int out_j
+              | Some v =>
+                secs[sec_n] := v
+                sec_n := sec_n + 1
+              | None =>
+                failed := true
+                fail_msg := "measure-ci-time: no hosted job"
+            i := i + 1
+          if failed then
+            let _ := (eprint fail_msg)?
+            Ok 1
+          else
+            match lower_median secs sec_n
+            | None =>
+              let _ := (eprint "measure-ci-time: no successful run on main")?
+              Ok 1
+            | Some med =>
+              let row := format_ci_row med
+              let _ := (write_file out_path row)?
+              let _ := (print (str_trim row))?
+              Ok 0
+
+def self_test_body (dir : Str) : Result Int IoError :=
+  -- (a) Positive control: even count (120, 30, 90, 60 -> lower-middle median 60)
+  let even_vals := [120, 30, 90, 60]
+  let even_ok := match lower_median even_vals 4
+    | Some m => m == 60
+    | None => false
+  let even_path := path_join dir "even.tsv"
+  let _ := (write_file even_path (format_ci_row 60))?
+  let even_read := (read_file even_path)?
+  let even_file_ok := even_read == "github\tlongest-ci-job-seconds\t60\n"
+
+  -- (b) Positive control: odd count (40, 10, 25 -> median 25)
+  let odd_vals := [40, 10, 25]
+  let odd_ok := match lower_median odd_vals 3
+    | Some m => m == 25
+    | None => false
+
+  -- (c) Positive control: single element (42 -> 42)
+  let one_vals := [42]
+  let one_ok := match lower_median one_vals 1
+    | Some m => m == 42
+    | None => false
+
+  -- (d) Negative control / anti-vacuity: empty sample set returns None
+  let empty_vals := fill 0 0
+  let empty_ok := match lower_median empty_vals 0
+    | None => true
+    | Some _ => false
+
+  -- (e) Negative control: invalid/overflow RUNS and job duration parsing
+  let runs_ok := match parse_pos_int "10"
+    | Some n => n == 10
+    | None => false
+  let runs_bad_ok := (match parse_pos_int "0" | None => true | Some _ => false)
+    && (match parse_pos_int "-1" | None => true | Some _ => false)
+    && (match parse_pos_int "abc" | None => true | Some _ => false)
+    && (match parse_pos_int "99999999999999999999999" | None => true | Some _ => false)
+  let dur_ok := (match parse_nonneg_int "60\n" | Some v => v == 60 | None => false)
+    && (match parse_nonneg_int "0" | Some v => v == 0 | None => false)
+    && (match parse_nonneg_int "" | None => true | Some _ => false)
+    && (match parse_nonneg_int "null" | None => true | Some _ => false)
+    && (match parse_nonneg_int "-5" | None => true | Some _ => false)
+
+  if !even_ok || !even_file_ok then
+    let _ := (eprint "FAIL: even median or file write mismatch")?
+    Ok 1
+  else if !odd_ok || !one_ok then
+    let _ := (eprint "FAIL: odd or single-element median mismatch")?
+    Ok 1
+  else if !empty_ok then
+    let _ := (eprint "FAIL: empty sample anti-vacuity control failed")?
+    Ok 1
+  else if !runs_ok || !runs_bad_ok || !dur_ok then
+    let _ := (eprint "FAIL: integer parsing control failed")?
+    Ok 1
+  else
+    let _ := (print "SELF-TEST OK: measure-ci-time.ruchy self-test passed")?
+    Ok 0
+
+def self_test (u : ()) : Result Int IoError :=
+  let dir := (mktemp_dir "measure-ci-time-st")?
+  let res := self_test_body dir
+  let _ := remove_temp_dir dir
+  res
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  if argv.len == 1 && argv[0] == "--self-test" then
+    self_test ()
+  else if argv.len == 1 && !str_starts_with argv[0] "-" then
+    measure_ci_time argv[0] "10"
+  else if argv.len == 2 && !str_starts_with argv[0] "-" then
+    measure_ci_time argv[0] argv[1]
+  else
+    let _ := (eprint "usage: scripts/measure-ci-time.ruchy OUT.tsv [RUNS]")?
+    Ok 2
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit code
+  | Err _ =>
+    let _ := eprint "measure-ci-time: unexpected I/O error"
+    exit 1
