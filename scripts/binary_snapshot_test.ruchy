@@ -1,0 +1,1075 @@
+-- binary_snapshot_test.ruchy — one row per behaviour of scripts/binary_snapshot.ruchy
+-- and scripts/binary_snapshot_fresh.ruchy.
+-- Needs only git, jq, coreutils, ruchy: `cargo` and the bin target are stubs written
+-- into a throwaway repo, so nothing is compiled.
+-- Pure Ruchy (v5.23.0 built-ins only; zero Python, zero bash -c/sh -c wrappers).
+--
+-- Usage:
+--   ruchy run scripts/binary_snapshot_test.ruchy
+--   BS_SCRIPT=/path/to/mutant.ruchy ruchy run scripts/binary_snapshot_test.ruchy
+--   BS_FRESH=/path/to/mutant_fresh.ruchy ruchy run scripts/binary_snapshot_test.ruchy
+--   ruchy run scripts/binary_snapshot_test.ruchy -- --self-test
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def verdict_exit_code (rows : Int) (fail : Int) : Int :=
+  if fail == 0 && rows > 0 then 0 else 1
+
+def cat2 (a : Str) (b : Str) : Str :=
+  str_join "" [a, b]
+
+def cat3 (a : Str) (b : Str) (c : Str) : Str :=
+  str_join "" [a, b, c]
+
+def cat4 (a : Str) (b : Str) (c : Str) (d : Str) : Str :=
+  str_join "" [a, b, c, d]
+
+def cat5 (a : Str) (b : Str) (c : Str) (d : Str) (e : Str) : Str :=
+  str_join "" [a, b, c, d, e]
+
+def digit_str (d : Int) : Str :=
+  if d == 0 then "0"
+  else if d == 1 then "1"
+  else if d == 2 then "2"
+  else if d == 3 then "3"
+  else if d == 4 then "4"
+  else if d == 5 then "5"
+  else if d == 6 then "6"
+  else if d == 7 then "7"
+  else if d == 8 then "8"
+  else "9"
+
+def int_to_s (n : Int) : Str :=
+  if n < 0 then
+    cat2 "-" (int_to_s (0 - n))
+  else if n < 10 then
+    digit_str n
+  else
+    cat2 (int_to_s (n / 10)) (digit_str (n % 10))
+
+def env_or (name : Str) (fallback : Str) : Result Str IoError :=
+  match env_var name
+  | Ok v => Ok (if v != "" then v else fallback)
+  | Err _ => Ok fallback
+
+def join_path (base : Str) (rel : Str) : Str :=
+  if base == "" || base == "." then
+    rel
+  else if str_ends_with base "/" then
+    cat2 base rel
+  else
+    cat3 base "/" rel
+
+def dirname_str (p : Str) : Str :=
+  let parts := str_split p "/"
+  if parts.len <= 1 then
+    "."
+  else
+    let mut acc := ""
+    for i in 0 .. (parts.len - 1) do
+      if i == 0 then
+        acc := parts[i]
+      else
+        acc := cat3 acc "/" parts[i]
+    if acc == "" then
+      if str_starts_with p "/" then "/" else "."
+    else
+      acc
+
+def strip_trailing_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["--", "BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Ok s
+
+def make_temp_dir (u : ()) : Result Str IoError :=
+  let (mc, mout, _) := (exec "mktemp" ["-d"])?
+  if mc != 0 then
+    Err IoFailed
+  else
+    let raw := str_trim mout
+    if raw == "" || raw == "/" || raw == "." || raw == ".." then
+      Err IoFailed
+    else
+      let (rc, real_out, _) := (exec "readlink" ["-f", "--", raw])?
+      let d := if rc == 0 then str_trim real_out else raw
+      if d == "" || d == "/" || d == "." || d == ".." then
+        Err IoFailed
+      else
+        Ok d
+
+def cleanup_dir (dir : Str) : Result () IoError :=
+  if dir == "" || dir == "/" || dir == "." || dir == ".." then
+    Ok ()
+  else
+    let _ := exec "rm" ["-rf", "--", dir]
+    Ok ()
+
+def file_exists_bool (p : Str) : Result Bool IoError :=
+  match is_file p
+  | Ok b => Ok b
+  | Err _ => Ok false
+
+def dir_exists_bool (p : Str) : Result Bool IoError :=
+  match is_dir p
+  | Ok b => Ok b
+  | Err _ => Ok false
+
+def find_in_path (path_env : Str) (tool_name : Str) : Result Str IoError :=
+  let dirs := str_split path_env ":"
+  let mut found := ""
+  let mut i := 0
+  while i < dirs.len && found == "" do
+    let d := if dirs[i] == "" then "." else dirs[i]
+    let cand := join_path d tool_name
+    let (xc, _, _) := (exec "test" ["-f", cand, "-a", "-x", cand])?
+    if xc == 0 then
+      found := cand
+    else
+      i := i + 1
+  Ok found
+
+def resolve_self_invocation (u : ()) : Result (Str, Str) IoError :=
+  let (pc, ppid_raw, _) := (exec "awk" ["{ print $4 }", "/proc/self/stat"])?
+  let ppid := if pc == 0 then str_trim ppid_raw else ""
+  let proc_exe_val := if ppid != "" then
+    let proc_exe := cat3 "/proc/" ppid "/exe"
+    let (ec, exe_raw, _) := (exec "readlink" ["-f", "--", proc_exe])?
+    if ec == 0 then str_trim exe_raw else ""
+  else ""
+  let ruchy_raw := (env_or "RUCHY" "")?
+  let base_path := (env_or "PATH" "/usr/bin:/bin")?
+  let ruchy_exe := if ruchy_raw != "" then
+    if str_contains ruchy_raw "/" then
+      let (rc, abs_r, _) := (exec "readlink" ["-f", "--", ruchy_raw])?
+      if rc == 0 then str_trim abs_r else ruchy_raw
+    else
+      let found := (find_in_path base_path ruchy_raw)?
+      if found != "" then found else ruchy_raw
+  else if proc_exe_val != "" then
+    proc_exe_val
+  else
+    (find_in_path base_path "ruchy")?
+  if ppid == "" then
+    Ok (ruchy_exe, "")
+  else
+    let proc_cmd := cat3 "/proc/" ppid "/cmdline"
+    let (cc, cmd_raw, _) := (pipe "cat" ["--", proc_cmd] "tr" ["\\000", "\\n"])?
+    if cc != 0 then
+      Ok (ruchy_exe, "")
+    else
+      let lines := str_lines cmd_raw
+      if lines.len >= 3 && lines[1] == "run" && lines[2] != "" then
+        let (rc, abs_raw, _) := (exec "readlink" ["-f", "--", lines[2]])?
+        if rc == 0 then
+          Ok (ruchy_exe, str_trim abs_raw)
+        else
+          Ok (ruchy_exe, lines[2])
+      else
+        Ok (ruchy_exe, "")
+
+def compute_sha256_str (tmp : Str) (s : Str) : Result Str IoError :=
+  let f := join_path tmp "sha_str.in"
+  let _ := (write_file f s)?
+  let (sc, out, _) := (pipe "sha256sum" ["--", f] "cut" ["-d", " ", "-f1"])?
+  if sc == 0 then Ok (str_trim out) else Ok ""
+
+def sha256_of_file (path : Str) : Result Str IoError :=
+  let (sc, out, _) := (pipe "sha256sum" ["--", path] "cut" ["-d", " ", "-f1"])?
+  if sc == 0 then Ok (str_trim out) else Ok ""
+
+def write_stubs (t_dir : Str) (real_jq : Str) (real_sha : Str) (real_timeout : Str) (real_sort : Str) : Result () IoError :=
+  let stub_dir := join_path t_dir "stub"
+  let _ := (mkdir_p stub_dir)?
+
+  let cargo_p := join_path stub_dir "cargo"
+  let cargo_body := "#!/usr/bin/env bash\necho \"$*\" >> \"$FAKE_ROOT.cargo\"\nif [ \"$1\" = metadata ] && [ \"${FAKE_METAFAIL:-0}\" = 1 ]; then exit 2\nelif [ \"$1\" = metadata ]; then\n    sp_sep=\"\"\n    [ -n \"${FAKE_SRCSPACE:-}\" ] && sp_sep=\" \"\n    jq -nc --arg r \"$FAKE_ROOT\" --argjson n \"${FAKE_BINS:-1}\" --arg req \"${FAKE_REQ:-}\" --arg req0 \"${FAKE_REQ0:-}\" --arg sp_sep \"$sp_sep\" '{packages: [{name: \"p\", targets: (([range($n) as $i | {name: (\"t\" + ($i | tostring)), kind: [\"bin\"], src_path: ($r + \"/src/t\" + $sp_sep + ($i | tostring) + \".rs\"), \"required-features\": (if $i == 0 and $req0 != \"\" then ($req0 | split(\",\")) elif $req != \"\" then ($req | split(\",\")) else [] end)}] | reverse) + [{name: \"libx\", kind: [\"lib\"], src_path: ($r + \"/src/lib.rs\")}])}]}'\nelif [ \"${FAKE_NOBUILD:-0}\" != 1 ]; then\n    t=\"\"; while [ $# -gt 0 ]; do [ \"$1\" = --bin ] && t=$2; shift; done\n    e=\"$FAKE_ROOT/fakebin/$t\"\n    if [ \"${FAKE_SAMEEXE:-0}\" = 1 ]; then cp \"$e\" \"$FAKE_ROOT/fakebin/shared\"; e=\"$FAKE_ROOT/fakebin/shared\"; fi\n    [ \"${FAKE_NOEXEC:-0}\" != 1 ] || e=\"$FAKE_ROOT/noexec\"\n    jq -nc --arg t \"$t\" --arg d \"$FAKE_ROOT/noexec\" '{reason: \"compiler-artifact\", target: {name: $t}, executable: ($d + \"-first\")}'\n    jq -nc --arg t \"$t\" --arg e \"$e\" '{reason: \"compiler-artifact\", target: {name: $t}, executable: $e}'\n    jq -nc --arg t \"$t\" --arg d \"$FAKE_ROOT/noexec\" '{reason: \"build-script-executed\", target: {name: $t}, executable: $d}'\n    jq -nc --arg d \"$FAKE_ROOT/noexec\" '{reason: \"compiler-artifact\", target: {name: \"dep\"}, executable: $d}'\n    jq -nc --arg t \"$t\" '{reason: \"compiler-artifact\", target: {name: $t}, executable: null}'\nfi\n"
+  let _ := (write_file cargo_p cargo_body)?
+
+  let fakebin_p := join_path stub_dir "fakebin"
+  let fakebin_body := "#!/usr/bin/env bash\necho STDERR-NOISE >&2\nif [ -n \"${FAKE_HANG:-}\" ] && [ \"$*\" = \"$FAKE_HANG\" ]; then\n    n=$(($(cat \"$FAKE_ROOT.hang\" 2> /dev/null || echo 0) + 1)); echo \"$n\" > \"$FAKE_ROOT.hang\"\n    if [ \"${FAKE_HANG_NTH:-0}\" -eq 0 ] || [ \"$FAKE_HANG_NTH\" -eq \"$n\" ]; then sleep 4 >&-; fi\nfi\nsect() { printf 'Usage: fake %s\\n\\n%s\\n' \"$1\" \"$2\"; }\nAUTOHELP='  help  Print this message or the help of the given subcommand(s)'\ncase \"$*\" in\n--version) [ \"${FAKE_NOVER:-0}\" = 1 ] || echo \"fake 1.0\"; exit \"${FAKE_VERRC:-0}\" ;;\nmcp)\n    in=$(cat)\n    [[ \"$in\" == *'\"id\":1,\"method\":\"initialize\"'* && \"$in\" == *'\"method\":\"notifications/initialized\"'* && \"$in\" == *'\"id\":2,\"method\":\"tools/list\"'* ]] || exit 0\n    [ \"$(printf '%s\\n' \"$in\" | grep -c .)\" -eq 3 ] || exit 0\n    printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{}}}' \\\n        '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"beta\"},{\"name\":\"alpha\"},{\"name\":\"alpha\"}]}}' '{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"tools\":[{\"name\":\"decoy\"}]}}' 'not json' ;;\n--help)\n    if [ \"${FAKE_NONDET:-0}\" = 1 ]; then\n        n=$(($(cat \"$FAKE_ROOT.counter\" 2> /dev/null || echo 0) + 1)); echo \"$n\" > \"$FAKE_ROOT.counter\"\n        extra=\"      --opt-$n  moves every call\"\n    fi\n    auto=\"$AUTOHELP\"; [ \"${FAKE_REALHELP:-0}\" != 1 ] || auto=$'  help  Print this page\\n  prn   Print this message or the help of a printer'\n    [ \"${FAKE_WRAPHELP:-0}\" != 1 ] || auto=$'  help  Print this message or the help\\n        of the given subcommand(s)'\n    mcpline='  mcp         Start the MCP server'; [ \"${FAKE_NOMCP:-0}\" != 1 ] || mcpline='  mcpx        Not the server'\n    printf '%s\\n' 'Usage: fake [OPTIONS] [FILE]... <INPUT> [COMMAND]' '' 'Commands:' \\\n        '  run         Run a file' '  grp         Group with nested commands' \\\n        '                    wrapped description line' '  pick        Pick one' '  chain       Deep chain' \\\n        \"$mcpline\" '  bare' '  mig-4to5    Migrate' '  up_load.v2  Upload' \"$auto\" '' \\\n        'Arguments:' '  [FILE]...  Files to run' '             [default: x]' '  <INPUT>    Input' '' \\\n        'Options:' '      --eval <E>       Evaluate' '  -v, --verbose        Verbose, not --noisy-alias' '  -X, --xtra           Upper short' '  -4, --four           Digit short' '      --utf8           Utf' \\\n        '      --version-info   Info' '  -h, --help           Print help' '  -V, --version        Print version' \\\n        '        set via the --decoy-flag option' \"${extra:-}\" '' \\\n        'Examples:' '  fake run file.fk   Example invocation' '--flush-left  decoy at column 0' '' 'Notes:' '  [NOTE]  decoy'\n    exit \"${FAKE_HELPRC:-0}\" ;;\n\"grp --help\") sect 'grp [COMMAND]' \"$(printf 'Commands:\\n  sub1  Nested\\n  sub2  Leaf\\n%s' \"$AUTOHELP\")\" ;;\n\"grp sub1 --help\") sect 'grp sub1 [COMMAND]' \"$(printf 'Commands:\\n  deep  Leaf\\n%s' \"$AUTOHELP\")\" ;;\n\"pick --help\") printf '%s\\n' 'Pick one; Usage: fake pick [COMMAND] is not here' '' 'Usage: fake pick <ACTION>' '' 'commands:' '  a  A' '  b  B' \"$AUTOHELP\" '' 'options:' '  zzz  decoy' '' 'Usage: fake pick [COMMAND] (legacy)' ;;\n\"chain --help\") sect 'chain [COMMAND]' \"$(printf 'Commands:\\n  l1  One\\n%s' \"$AUTOHELP\")\" ;;\n\"chain l1 --help\") sect 'chain l1 [COMMAND]' \"$(printf 'Commands:\\n  l2  Two\\n%s' \"$AUTOHELP\")\" ;;\n\"chain l1 l2 --help\") sect 'chain l1 l2 [COMMAND]' \"$(printf 'Commands:\\n  l3  Three\\n%s' \"$AUTOHELP\")\" ;;\n\"chain l1 l2 l3 --help\") sect 'chain l1 l2 l3 [COMMAND]' \"$(printf 'Commands:\\n  l4  Four\\n%s' \"$AUTOHELP\")\" ;;\n*--help) sect \"${*% --help} [OPTIONS]\" \"$(printf 'Options:\\n  -h, --help  Print help')\" ;;\nesac\n"
+  let _ := (write_file fakebin_p fakebin_body)?
+
+  let jq_p := join_path stub_dir "jq"
+  let jq_body := cat5 "#!/usr/bin/env bash\nif [ \"${FAKE_JQDUP:-0}\" = 1 ] && [[ \"$*\" == *binary-snapshot/v1* ]]; then \"" real_jq "\" \"$@\"; fi\n[ \"${FAKE_JQDROP:-0}\" = 1 ] && [[ \"$*\" == *binary-snapshot/v1* ]] && exit 0\nexec \"" real_jq "\" \"$@\"\n"
+  let _ := (write_file jq_p jq_body)?
+
+  let sha_p := join_path stub_dir "sha256sum"
+  let sha_body := cat3 "#!/usr/bin/env bash\n[ \"${FAKE_SHAEMPTY:-0}\" = 1 ] && exit 0\n[ \"${FAKE_SHASHORT:-0}\" = 1 ] && { echo \"abcdef  -\"; exit 0; }\n[ \"${FAKE_SHALONG:-0}\" = 1 ] && { printf \"%065d  -\\n\" 0; exit 0; }\nexec \"" real_sha "\" \"$@\"\n"
+  let _ := (write_file sha_p sha_body)?
+
+  let sort_p := join_path stub_dir "sort"
+  let sort_body := cat3 "#!/usr/bin/env bash\necho \"${LC_ALL:-}\" >> \"$FAKE_ROOT.lc\"\nexec \"" real_sort "\" \"$@\"\n"
+  let _ := (write_file sort_p sort_body)?
+
+  let tmo_p := join_path stub_dir "timeout"
+  let tmo_body := cat3 "#!/usr/bin/env bash\necho \"$1\" >> \"$FAKE_ROOT.tmo\"\nexec \"" real_timeout "\" \"$@\"\n"
+  let _ := (write_file tmo_p tmo_body)?
+
+  let _ := (exec_ok "chmod" ["+x", "--", cargo_p, fakebin_p, jq_p, sha_p, sort_p, tmo_p])?
+  Ok ()
+
+def new_repo (t_dir : Str) (row_idx : Int) (script_path : Str) : Result Str IoError :=
+  let r_dir := join_path t_dir (cat2 "r" (int_to_s row_idx))
+  let _ := (mkdir_p (join_path r_dir "scripts"))?
+  let _ := (mkdir_p (join_path r_dir "fakebin"))?
+  let _ := (mkdir_p (join_path r_dir "src"))?
+  let _ := (exec_ok "cp" ["--", script_path, join_path r_dir "scripts/binary_snapshot.ruchy"])?
+  let _ := (write_file (join_path r_dir "Cargo.toml") "")?
+  let noexec_p := join_path r_dir "noexec"
+  let _ := (write_file noexec_p "")?
+  let _ := (exec_ok "chmod" ["644", "--", noexec_p])?
+  let fakebin_src := join_path t_dir "stub/fakebin"
+  for i in 0 .. 12 do
+    let dst := join_path r_dir (cat2 "fakebin/t" (int_to_s i))
+    let _ := (exec_ok "cp" ["--", fakebin_src, dst])?
+    let _ := (append_file dst (cat3 "# target " (int_to_s i) "\n"))?
+  let _ := (exec_ok "env" ["-u", "GIT_CONFIG_COUNT", "git", "-C", r_dir, "init", "-q"])?
+  let _ := (exec_ok "env" ["-u", "GIT_CONFIG_COUNT", "git", "-C", r_dir, "add", "-A"])?
+  let _ := (exec_ok "env" ["-u", "GIT_CONFIG_COUNT", "git", "-C", r_dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "commit", "-qm", "init"])?
+  Ok r_dir
+
+def snap_jq (out_jsonl : Str) (extra_args : Vec Str ?) (prog : Str) : Result Bool IoError :=
+  let cmds := "[\"bare\",\"chain\",\"chain l1\",\"chain l1 l2\",\"chain l1 l2 l3\",\"grp\",\"grp sub1\",\"grp sub1 deep\",\"grp sub2\",\"mcp\",\"mig-4to5\",\"pick a\",\"pick b\",\"run\",\"up_load.v2\"]"
+  let keys := "[\"schema\",\"package\",\"target\",\"name\",\"src_path\",\"git_sha\",\"version\",\"version_sha256\",\"binary_sha256\",\"help_sha256\",\"help_exit\",\"commands\",\"options\",\"positionals\",\"routes\",\"tools\"]"
+  let n := 7 + extra_args.len + 2
+  let mut argv := fill n ""
+  argv[0] := "-es"
+  argv[1] := "--argjson"
+  argv[2] := "cmds"
+  argv[3] := cmds
+  argv[4] := "--argjson"
+  argv[5] := "keys"
+  argv[6] := keys
+  for i in 0 .. extra_args.len do
+    argv[7 + i] := extra_args[i]
+  argv[7 + extra_args.len] := prog
+  argv[8 + extra_args.len] := out_jsonl
+  let (rc, _, _) := (exec "jq" argv)?
+  Ok (rc == 0)
+
+def cargo_log_eq (r_dir : Str) (expected_lines : Vec Str ?) : Result Bool IoError :=
+  let log_p := cat2 r_dir ".cargo"
+  match read_file log_p
+  | Err _ => Ok false
+  | Ok actual =>
+    let expected := cat2 (str_join "\n" expected_lines) "\n"
+    Ok (actual == expected)
+
+def cargo_log_has_line (r_dir : Str) (needle : Str) : Result Bool IoError :=
+  let log_p := cat2 r_dir ".cargo"
+  match read_file log_p
+  | Err _ => Ok false
+  | Ok content =>
+    let lines := str_lines content
+    let mut found := false
+    for i in 0 .. lines.len do
+      if lines[i] == needle then
+        found := true
+      else ()
+    Ok found
+
+def sorted_unique_joined (path : Str) (sep : Str) : Result Str IoError :=
+  let (c1, su, _) := (exec "sort" ["-u", "--", path])?
+  if c1 != 0 then
+    Ok ""
+  else
+    let trimmed := (strip_trailing_nl su)?
+    if trimmed == "" then
+      Ok ""
+    else
+      Ok (str_join sep (str_lines trimmed))
+
+def run_post_check (chk : Str) (t_dir : Str) (r_dir : Str) (stdout_s : Str) (err_s : Str) (out_s : Str) : Result Bool IoError :=
+  let o_jsonl := join_path t_dir "o.jsonl"
+  let meta_line := cat3 "metadata --no-deps --format-version 1 --manifest-path " r_dir "/Cargo.toml"
+  let b_t0 := cat3 "build -p p --bin t0 --profile release --manifest-path " r_dir "/Cargo.toml --message-format=json"
+  let b_t1 := cat3 "build -p p --bin t1 --profile release --manifest-path " r_dir "/Cargo.toml --message-format=json"
+  if chk == "" then
+    Ok true
+  else if chk == "nowork" then
+    let ex := (file_exists_bool (cat2 r_dir ".cargo"))?
+    Ok (!ex)
+  else if chk == "check_full" then
+    let err_t := (strip_trailing_nl err_s)?
+    let so_t := (strip_trailing_nl stdout_s)?
+    let tmo_s := (sorted_unique_joined (cat2 r_dir ".tmo") ",")?
+    let clog_ok := (cargo_log_eq r_dir [meta_line, b_t0])?
+    let (_, short_raw, _) := (exec "env" ["-u", "GIT_CONFIG_COUNT", "git", "-C", r_dir, "rev-parse", "--short=9", "HEAD"])?
+    let (_, full_raw, _) := (exec "env" ["-u", "GIT_CONFIG_COUNT", "git", "-C", r_dir, "rev-parse", "HEAD"])?
+    let short_sha := str_trim short_raw
+    let full_sha := str_trim full_raw
+    let want_so := cat5 "snapshot: 1 bin target(s) -> " o_jsonl " (HEAD " short_sha ")"
+    let lc_s := (sorted_unique_joined (cat2 r_dir ".lc") ",")?
+    let vs := (compute_sha256_str t_dir "fake 1.0")?
+    let bs := (sha256_of_file (join_path r_dir "fakebin/t0"))?
+    let (_, h_out, _) := (exec "env" [cat2 "FAKE_ROOT=" r_dir, join_path r_dir "fakebin/t0", "--help"])?
+    let hs := (compute_sha256_str t_dir (strip_trailing_nl h_out)?)?
+    let jq_prog := "length == 1 and .[0] == {schema: \"binary-snapshot/v1\", package: \"p\", target: \"t0\", name: \"t0\", src_path: \"src/t0.rs\", git_sha: $gs, version: \"fake 1.0\", version_sha256: $vs, binary_sha256: $bs, help_sha256: $hs, help_exit: 0, commands: $cmds, options: [\"--eval\", \"--four\", \"--utf8\", \"--verbose\", \"--version-info\", \"--xtra\"], positionals: [\"FILE\", \"INPUT\"], routes: [], tools: [\"alpha\", \"beta\"]} and (.[0] | keys_unsorted) == $keys"
+    let jq_ok := (snap_jq o_jsonl ["--arg", "gs", full_sha, "--arg", "vs", vs, "--arg", "bs", bs, "--arg", "hs", hs] jq_prog)?
+    Ok (err_t == "  snap  p/t0" && tmo_s == "20,30" && clog_ok && so_t == want_so && lc_s == "C" && jq_ok)
+  else if chk == "check_default" then
+    let no_o := !(file_exists_bool o_jsonl)?
+    let def_p := join_path r_dir "evidence/binary/snapshot.jsonl"
+    let (jc, _, _) := (exec "jq" ["-e", ".schema == \"binary-snapshot/v1\"", "--", def_p])?
+    Ok (no_o && jc == 0)
+  else if chk == "check_twice" then
+    let no_ev := !(dir_exists_bool (join_path r_dir "evidence"))?
+    let (_, gs, _) := (exec "env" ["-u", "GIT_CONFIG_COUNT", "git", "-C", r_dir, "status", "--porcelain"])?
+    let so_t := (strip_trailing_nl stdout_s)?
+    Ok (no_ev && str_trim gs == "" && so_t == "DETERMINISTIC: two snapshots byte-identical (1 lines).")
+  else if chk == "check_twice2" then
+    let so_t := (strip_trailing_nl stdout_s)?
+    Ok (so_t == "DETERMINISTIC: two snapshots byte-identical (2 lines).")
+  else if chk == "check_nofall" then
+    let (_, gs, _) := (exec "env" ["-u", "GIT_CONFIG_COUNT", "git", "-C", r_dir, "status", "--porcelain"])?
+    let so_lines := str_lines stdout_s
+    let first := if so_lines.len > 0 then so_lines[0] else ""
+    Ok (str_trim gs == "" && !str_contains out_s "dirname" && !str_contains out_s "mv:" && !str_contains out_s "unrecognized" && first == "NON-DETERMINISTIC: snapshots differ." && str_contains stdout_s "< {" && str_contains stdout_s "> {")
+  else if chk == "check_diff20" then
+    let trimmed := (strip_trailing_nl stdout_s)?
+    let lines := str_lines trimmed
+    Ok (lines.len == 21)
+  else if chk == "check_zero" then
+    let no_o := !(file_exists_bool o_jsonl)?
+    let err_t := (strip_trailing_nl err_s)?
+    Ok (err_t == "FAIL: cargo metadata listed 0 bin targets" && no_o)
+  else if chk == "check_nobuild" then
+    let err_t := (strip_trailing_nl err_s)?
+    Ok (err_t == "FAIL: p/t0 did not build")
+  else if chk == "check_notzero" then
+    Ok (!str_contains out_s "0 bin targets")
+  else if chk == "check_spaces" then
+    snap_jq o_jsonl [] ".[0].src_path == \"src/t 0.rs\" and .[0].name == \"t0\""
+  else if chk == "check_req0" then
+    let b_t0_req := cat3 "build -p p --bin t0 --features repl --profile release --manifest-path " r_dir "/Cargo.toml --message-format=json"
+    cargo_log_eq r_dir [meta_line, b_t0_req, b_t1]
+  else if chk == "check_wrap" then
+    snap_jq o_jsonl [] ".[0].commands == $cmds"
+  else if chk == "check_two" then
+    let b0 := (sha256_of_file (join_path r_dir "fakebin/t0"))?
+    let b1 := (sha256_of_file (join_path r_dir "fakebin/t1"))?
+    let jq_ok := (snap_jq o_jsonl ["--arg", "b0", b0, "--arg", "b1", b1] "map(.target) == [\"t0\", \"t1\"] and map(.name) == [\"shared\", \"shared\"] and map(.binary_sha256) == [$b0, $b1]")?
+    let clog_ok := (cargo_log_eq r_dir [meta_line, b_t0, b_t1])?
+    Ok (jq_ok && str_contains out_s "snapshot: 2 bin target(s)" && clog_ok)
+  else if chk == "check_req" then
+    let want := cat3 "build -p p --bin t0 --features repl,x --profile release --manifest-path " r_dir "/Cargo.toml --message-format=json"
+    cargo_log_has_line r_dir want
+  else if chk == "check_dev" then
+    let want := cat3 "build -p p --bin t0 --profile dev --manifest-path " r_dir "/Cargo.toml --message-format=json"
+    cargo_log_has_line r_dir want
+  else if chk == "check_env_tmo" then
+    let tmo_s := (sorted_unique_joined (cat2 r_dir ".tmo") ",")?
+    Ok (tmo_s == "7,9")
+  else if chk == "check_realhelp" then
+    snap_jq o_jsonl [] ".[0].commands == (($cmds + [\"help\", \"prn\"]) | sort)"
+  else if chk == "check_nomcp" then
+    snap_jq o_jsonl [] ".[0].tools == [] and .[0].commands == (($cmds - [\"mcp\"] + [\"mcpx\"]) | sort)"
+  else if chk == "check_depth1" then
+    snap_jq o_jsonl [] ".[0].commands == [\"bare\",\"chain\",\"grp\",\"mcp\",\"mig-4to5\",\"run\",\"up_load.v2\"]"
+  else if chk == "check_verrc" then
+    snap_jq o_jsonl [] ".[0].version == \"fake 1.0\" and .[0].tools == [\"alpha\", \"beta\"]"
+  else if chk == "check_hang_kids" then
+    snap_jq o_jsonl [] ".[0].commands == ($cmds - [\"grp sub1\", \"grp sub1 deep\", \"grp sub2\"])"
+  else if chk == "check_hang_usage" then
+    snap_jq o_jsonl [] ".[0].commands == ($cmds - [\"grp\"])"
+  else if chk == "check_hang_top" then
+    snap_jq o_jsonl [] ".[0].commands == [] and .[0].tools == [\"alpha\", \"beta\"]"
+  else if chk == "check_hang_opts" then
+    snap_jq o_jsonl [] ".[0].options == [] and .[0].positionals == [\"FILE\", \"INPUT\"] and .[0].commands == $cmds"
+  else if chk == "check_hang_pos" then
+    snap_jq o_jsonl [] ".[0].positionals == [] and .[0].options == [\"--eval\", \"--four\", \"--utf8\", \"--verbose\", \"--version-info\", \"--xtra\"]"
+  else if chk == "check_hang_mcp" then
+    snap_jq o_jsonl [] ".[0].tools == [] and .[0].commands == $cmds"
+  else
+    Ok false
+
+def apply_pre (pre : Str) (r_dir : Str) : Result () IoError :=
+  if pre == "dirty_tracked" then
+    let _ := (append_file (join_path r_dir "Cargo.toml") "x\n")?
+    Ok ()
+  else if pre == "untracked" then
+    let _ := (write_file (join_path r_dir "stray") "x\n")?
+    Ok ()
+  else if pre == "snapshot_exempt" then
+    let _ := (mkdir_p (join_path r_dir "evidence/binary"))?
+    let _ := (write_file (join_path r_dir "evidence/binary/snapshot.jsonl") "x\n")?
+    Ok ()
+  else
+    Ok ()
+
+def tail3 (s : Str) : Str :=
+  let lines := str_lines s
+  if lines.len == 0 then ""
+  else
+    let start := if lines.len > 3 then lines.len - 3 else 0
+    let mut acc := ""
+    for i in start .. lines.len do
+      acc := if i == start then lines[i] else cat3 acc "\n" lines[i]
+    acc
+
+def run_snap_row (t_dir : Str) (base_path : Str) (ruchy_bin : Str) (script_path : Str) (row_idx : Int) (name : Str) (want : Str) (pat : Str) (pre : Str) (chk : Str) (extra_envs : Vec Str ?) (script_args : Vec Str ?) (quiet : Bool) : Result Bool IoError :=
+  let r_dir := (new_repo t_dir row_idx script_path)?
+  let o_jsonl := join_path t_dir "o.jsonl"
+  let _ := remove_file o_jsonl
+  let r_tmp := cat2 r_dir ".tmp"
+  let _ := (mkdir_p r_tmp)?
+  let _ := (apply_pre pre r_dir)?
+
+  let stub_path := cat3 (join_path t_dir "stub") ":" base_path
+  let has_custom_path := extra_envs.len > 0 && str_starts_with extra_envs[0] "PATH="
+  let base_env_count := if has_custom_path then 3 else 4
+  let extra_arg_slots := if script_args.len > 0 then script_args.len + 1 else 0
+  let argc := 2 + base_env_count + extra_envs.len + 3 + extra_arg_slots
+  let mut argv := fill argc ""
+  argv[0] := "-C"
+  argv[1] := r_dir
+  let mut pos := 2
+  if !has_custom_path then
+    argv[pos] := cat2 "PATH=" stub_path
+    pos := pos + 1
+  else ()
+  argv[pos] := cat2 "FAKE_ROOT=" r_dir
+  argv[pos + 1] := cat2 "TMPDIR=" r_tmp
+  argv[pos + 2] := cat2 "RUCHY=" ruchy_bin
+  pos := pos + 3
+  for i in 0 .. extra_envs.len do
+    argv[pos + i] := extra_envs[i]
+  pos := pos + extra_envs.len
+  argv[pos] := ruchy_bin
+  argv[pos + 1] := "run"
+  argv[pos + 2] := join_path r_dir "scripts/binary_snapshot.ruchy"
+  pos := pos + 3
+  if script_args.len > 0 then
+    argv[pos] := "--"
+    for j in 0 .. script_args.len do
+      argv[pos + 1 + j] := script_args[j]
+  else ()
+
+  let (rc, so, err) := (exec "env" argv)?
+  let combined := cat2 so err
+
+  let stream_ok := !str_contains so "FAIL:" && !str_contains so "  snap  "
+  let tmp_entries := match list_dir r_tmp
+    | Ok xs => xs
+    | Err _ => fill 1 "err"
+  let tmp_clean := tmp_entries.len == 0
+  let chk_ok := (run_post_check chk t_dir r_dir so err combined)?
+  let post_ok := stream_ok && tmp_clean && chk_ok
+  let rc_ok := if want == "ok" then rc == 0 else rc != 0
+  let pat_ok := if pat == "" then true else str_contains combined pat
+  let good := post_ok && rc_ok && pat_ok
+
+  if !quiet then
+    if good then
+      let _ := (print (cat2 "ok   " name))?
+      ()
+    else
+      let msg := cat5 "FAIL " name " (want " want (cat5 " /" pat "/, rc=" (int_to_s rc) (cat3 ", check=" (if post_ok then "1" else "0") ")"))
+      let _ := (print msg)?
+      let _ := (print (cat2 "     " (tail3 combined)))?
+      ()
+  else ()
+  Ok good
+
+def make_missing_tool_path (t_dir : Str) (base_path : Str) (omit : Str) : Result Str IoError :=
+  let d := join_path t_dir (cat2 "path-" omit)
+  let _ := (mkdir_p d)?
+  let tools := ["cargo", "jq", "git", "sha256sum", "timeout", "awk", "grep", "sort", "cut", "install", "mktemp", "basename", "dirname", "cmp", "diff", "head", "tail", "mkdir", "mv", "rm", "env", "bash", "cat", "test", "readlink", "tr"]
+  for i in 0 .. tools.len do
+    let t_name := tools[i]
+    if t_name != omit then
+      if t_name == "cargo" || t_name == "jq" || t_name == "sha256sum" then
+        let _ := (exec_ok "cp" ["--", join_path (join_path t_dir "stub") t_name, join_path d t_name])?
+        ()
+      else
+        let p := (find_in_path base_path t_name)?
+        if p != "" then
+          let _ := exec "ln" ["-sf", "--", p, join_path d t_name]
+          ()
+        else ()
+    else ()
+  Ok d
+
+def lab_check (name : Str) (want_rc : Int) (pat : Str) (out : Str) (rc : Int) (quiet : Bool) : Result Bool IoError :=
+  let ok := rc == want_rc && (if pat == "" then true else str_contains out pat)
+  if !quiet then
+    if ok then
+      let _ := (print (cat2 "ok   " name))?
+      ()
+    else
+      let msg := cat5 "FAIL " name " (want rc=" (int_to_s want_rc) (cat5 " /" pat "/, rc=" (int_to_s rc) ")")
+      let _ := (print msg)?
+      let _ := (print (cat2 "     " (tail3 out)))?
+      ()
+  else ()
+  Ok ok
+
+def run_frow (t_dir : Str) (ruchy_bin : Str) (fresh_path : Str) (name : Str) (want_rc : Int) (pat : Str) (pat2 : Str) (a_txt : Str) (b_txt : Str) (quiet : Bool) : Result (Int, Int) IoError :=
+  let la := join_path t_dir "la"
+  let lb := join_path t_dir "lb"
+  let _ := (write_file la a_txt)?
+  let _ := (write_file lb b_txt)?
+  let (rc, so, err) := (exec ruchy_bin ["run", fresh_path, "--", la, lb])?
+  let o := cat2 so err
+  let ok1 := (lab_check (cat2 "fresh: " name) want_rc pat o rc quiet)?
+  let mut r := 1
+  let mut f := if ok1 then 0 else 1
+  if pat2 != "" then
+    let ok2 := (lab_check (cat3 "fresh: " name " (also prints)") want_rc pat2 o rc quiet)?
+    r := r + 1
+    f := if !ok2 then f + 1 else f
+  else ()
+  Ok (r, f)
+
+def run_zrow (t_dir : Str) (row_idx : Int) (ruchy_bin : Str) (fresh_path : Str) (name : Str) (want_rc : Int) (pat : Str) (a_txt : Str) (regen_txt : Str) (regen_fail : Bool) (quiet : Bool) : Result (Bool, Str) IoError :=
+  let d := join_path t_dir (cat2 "zr" (int_to_s row_idx))
+  let _ := (mkdir_p (join_path d "scripts"))?
+  let _ := (mkdir_p (join_path d "evidence/binary"))?
+  let _ := (exec_ok "cp" ["--", fresh_path, join_path d "scripts/binary_snapshot_fresh.ruchy"])?
+  let _ := (write_file (join_path d "evidence/binary/snapshot.jsonl") a_txt)?
+  let stub_snap := "def main : Result () IoError :=\n  let fail := match env_var \"FAKE_REGENFAIL\"\n    | Ok v => v\n    | Err _ => \"0\"\n  if fail == \"1\" then\n    let _ := append_file \"/dev/stderr\" \"regen-stub-failure\\n\"\n    exit 3\n  else\n    let argv := (args ())?\n    let regen := match env_var \"FAKE_REGEN\"\n      | Ok v => v\n      | Err _ => \"\"\n    let _ := (write_file argv[0] regen)?\n    exit 0\n"
+  let _ := (write_file (join_path d "scripts/binary_snapshot.ruchy") stub_snap)?
+  let (rc, so, err) := if regen_fail then
+    (exec "env" [cat2 "FAKE_REGEN=" regen_txt, cat2 "RUCHY=" ruchy_bin, "FAKE_REGENFAIL=1", ruchy_bin, "run", join_path d "scripts/binary_snapshot_fresh.ruchy"])?
+  else
+    (exec "env" [cat2 "FAKE_REGEN=" regen_txt, cat2 "RUCHY=" ruchy_bin, ruchy_bin, "run", join_path d "scripts/binary_snapshot_fresh.ruchy"])?
+  let o := cat2 so err
+  let ok := (lab_check (cat2 "fresh (no args): " name) want_rc pat o rc quiet)?
+  Ok (ok, o)
+
+def run_full_suite (t_dir : Str) (base_path : Str) (ruchy_bin : Str) (script_path : Str) (fresh_path : Str) : Result (Int, Int) IoError :=
+  let o_jsonl := join_path t_dir "o.jsonl"
+  let mut rows := 0
+  let mut fail := 0
+
+  -- Core and guard rows (21 rows)
+  let r1 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "happy: full snapshot line (every field, key order, cargo calls, timeouts, streams, locale)" "ok" "snapshot: 1 bin target(s)" "" "check_full" ["LC_ALL=C.UTF-8"] [o_jsonl] false)?
+  rows := rows + 1
+  if !r1 then
+    fail := fail + 1
+  else ()
+
+  let r2 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "default output path, nothing else written" "ok" "-> evidence/binary/snapshot.jsonl (HEAD" "" "check_default" [] [] false)?
+  rows := rows + 1
+  if !r2 then
+    fail := fail + 1
+  else ()
+
+  let r3 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "twice: deterministic passes, writes nothing" "ok" "DETERMINISTIC: two snapshots byte-identical (1 lines)." "" "check_twice" [] ["--twice"] false)?
+  rows := rows + 1
+  if !r3 then
+    fail := fail + 1
+  else ()
+
+  let r4 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "twice: two targets, line count named" "ok" "DETERMINISTIC" "" "check_twice2" ["FAKE_BINS=2"] ["--twice"] false)?
+  rows := rows + 1
+  if !r4 then
+    fail := fail + 1
+  else ()
+
+  let r5 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "twice: diff output cut at 20 lines" "refuse" "NON-DETERMINISTIC" "" "check_diff20" ["FAKE_NONDET=1", "FAKE_BINS=12"] ["--twice"] false)?
+  rows := rows + 1
+  if !r5 then
+    fail := fail + 1
+  else ()
+
+  let r6 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "twice: differing runs refused" "refuse" "NON-DETERMINISTIC" "" "" ["FAKE_NONDET=1"] ["--twice"] false)?
+  rows := rows + 1
+  if !r6 then
+    fail := fail + 1
+  else ()
+
+  let r7 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "build failure refused" "refuse" "did not build" "" "check_nobuild" ["FAKE_NOBUILD=1"] [o_jsonl] false)?
+  rows := rows + 1
+  if !r7 then
+    fail := fail + 1
+  else ()
+
+  let r8 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "zero bin targets refused" "refuse" "0 bin targets" "" "check_zero" ["FAKE_BINS=0"] [o_jsonl] false)?
+  rows := rows + 1
+  if !r8 then
+    fail := fail + 1
+  else ()
+
+  let r9 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "line count != target count" "refuse" "lines for 1 targets" "" "" ["FAKE_JQDUP=1"] [o_jsonl] false)?
+  rows := rows + 1
+  if !r9 then
+    fail := fail + 1
+  else ()
+
+  let r10 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "empty --version refused" "refuse" "printed nothing for --version" "" "" ["FAKE_NOVER=1"] [o_jsonl] false)?
+  rows := rows + 1
+  if !r10 then
+    fail := fail + 1
+  else ()
+
+  let r11 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "failing --help refused" "refuse" "--help exited 3" "" "" ["FAKE_HELPRC=3"] [o_jsonl] false)?
+  rows := rows + 1
+  if !r11 then
+    fail := fail + 1
+  else ()
+
+  let r12 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "dirty tracked file refused" "refuse" "git tree is dirty" "dirty_tracked" "nowork" [] [o_jsonl] false)?
+  rows := rows + 1
+  if !r12 then
+    fail := fail + 1
+  else ()
+
+  let r13 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "untracked file refused" "refuse" "git tree is dirty" "untracked" "nowork" [] [o_jsonl] false)?
+  rows := rows + 1
+  if !r13 then
+    fail := fail + 1
+  else ()
+
+  let r14 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "snapshot file itself exempt" "ok" "snapshot: 1 bin target(s)" "snapshot_exempt" "" [] [o_jsonl] false)?
+  rows := rows + 1
+  if !r14 then
+    fail := fail + 1
+  else ()
+
+  let r15 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "non-executable build output refused" "refuse" "did not build" "" "check_nobuild" ["FAKE_NOEXEC=1"] [o_jsonl] false)?
+  rows := rows + 1
+  if !r15 then
+    fail := fail + 1
+  else ()
+
+  let r16 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "empty sha256 refused" "refuse" "sha256 empty or malformed" "" "" ["FAKE_SHAEMPTY=1"] [o_jsonl] false)?
+  rows := rows + 1
+  if !r16 then
+    fail := fail + 1
+  else ()
+
+  let r17 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "short sha256 refused" "refuse" "sha256 empty or malformed" "" "" ["FAKE_SHASHORT=1"] [o_jsonl] false)?
+  rows := rows + 1
+  if !r17 then
+    fail := fail + 1
+  else ()
+
+  let r18 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "over-long sha256 refused" "refuse" "sha256 empty or malformed" "" "" ["FAKE_SHALONG=1"] [o_jsonl] false)?
+  rows := rows + 1
+  if !r18 then
+    fail := fail + 1
+  else ()
+
+  let r19 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "missing snapshot line refused" "refuse" "0 lines for 1 targets" "" "" ["FAKE_JQDROP=1"] [o_jsonl] false)?
+  rows := rows + 1
+  if !r19 then
+    fail := fail + 1
+  else ()
+
+  let r20 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "cargo metadata failure refused" "refuse" "" "" "check_notzero" ["FAKE_METAFAIL=1"] [o_jsonl] false)?
+  rows := rows + 1
+  if !r20 then
+    fail := fail + 1
+  else ()
+
+  let r21 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "twice: exits at the refusal (no fall-through, nothing written)" "refuse" "NON-DETERMINISTIC" "" "check_nofall" ["FAKE_NONDET=1"] ["--twice"] false)?
+  rows := rows + 1
+  if !r21 then
+    fail := fail + 1
+  else ()
+
+  -- Content rows (11 rows)
+  let c1 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "two targets sharing one executable name: sorted, each hashed from its own copy" "ok" "snapshot: 2 bin target(s)" "" "check_two" ["FAKE_BINS=2", "FAKE_SAMEEXE=1"] [o_jsonl] false)?
+  rows := rows + 1
+  if !c1 then
+    fail := fail + 1
+  else ()
+
+  let c2 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "required-features passed as --features" "ok" "snapshot: 1 bin" "" "check_req" ["FAKE_REQ=repl,x"] [o_jsonl] false)?
+  rows := rows + 1
+  if !c2 then
+    fail := fail + 1
+  else ()
+
+  let c3 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "SNAPSHOT_PROFILE selects the build profile" "ok" "snapshot: 1 bin" "" "check_dev" ["SNAPSHOT_PROFILE=dev"] [o_jsonl] false)?
+  rows := rows + 1
+  if !c3 then
+    fail := fail + 1
+  else ()
+
+  let c4 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "features reset between targets" "ok" "snapshot: 2 bin" "" "check_req0" ["FAKE_BINS=2", "FAKE_REQ0=repl"] [o_jsonl] false)?
+  rows := rows + 1
+  if !c4 then
+    fail := fail + 1
+  else ()
+
+  let c5 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "a space in a path field survives the tab-separated hand-off" "ok" "snapshot: 1 bin" "" "check_spaces" ["FAKE_SRCSPACE=1"] [o_jsonl] false)?
+  rows := rows + 1
+  if !c5 then
+    fail := fail + 1
+  else ()
+
+  let c6 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "auto help line wrapped before the end is still skipped" "ok" "snapshot: 1 bin" "" "check_wrap" ["FAKE_WRAPHELP=1"] [o_jsonl] false)?
+  rows := rows + 1
+  if !c6 then
+    fail := fail + 1
+  else ()
+
+  let c7 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "SNAPSHOT_TIMEOUT / SNAPSHOT_MCP_TIMEOUT are honoured" "ok" "snapshot: 1 bin" "" "check_env_tmo" ["SNAPSHOT_TIMEOUT=7", "SNAPSHOT_MCP_TIMEOUT=9"] [o_jsonl] false)?
+  rows := rows + 1
+  if !c7 then
+    fail := fail + 1
+  else ()
+
+  let c8 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "a real command named help, and one whose text starts like the auto line, are kept" "ok" "snapshot: 1 bin" "" "check_realhelp" ["FAKE_REALHELP=1"] [o_jsonl] false)?
+  rows := rows + 1
+  if !c8 then
+    fail := fail + 1
+  else ()
+
+  let c9 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "no mcp command: tools not asked (mcpx is not mcp)" "ok" "snapshot: 1 bin" "" "check_nomcp" ["FAKE_NOMCP=1"] [o_jsonl] false)?
+  rows := rows + 1
+  if !c9 then
+    fail := fail + 1
+  else ()
+
+  let c10 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "SNAPSHOT_MAX_DEPTH=1 stops the walk" "ok" "snapshot: 1 bin" "" "check_depth1" ["SNAPSHOT_MAX_DEPTH=1"] [o_jsonl] false)?
+  rows := rows + 1
+  if !c10 then
+    fail := fail + 1
+  else ()
+
+  let c11 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "a --version that prints but exits non-zero is accepted" "ok" "snapshot: 1 bin" "" "check_verrc" ["FAKE_VERRC=3"] [o_jsonl] false)?
+  rows := rows + 1
+  if !c11 then
+    fail := fail + 1
+  else ()
+
+  -- Hang rows (8 rows)
+  let h1 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "hung --version refused" "refuse" "printed nothing for --version" "" "" ["SNAPSHOT_TIMEOUT=1", "FAKE_HANG=--version"] [o_jsonl] false)?
+  rows := rows + 1
+  if !h1 then
+    fail := fail + 1
+  else ()
+
+  let h2 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "hung --help refused" "refuse" "--help exited 124" "" "" ["SNAPSHOT_TIMEOUT=1", "FAKE_HANG=--help"] [o_jsonl] false)?
+  rows := rows + 1
+  if !h2 then
+    fail := fail + 1
+  else ()
+
+  let h3 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "hung subcommand listing: group treated as leaf" "ok" "snapshot: 1 bin" "" "check_hang_kids" ["SNAPSHOT_TIMEOUT=1", "FAKE_HANG=grp --help", "FAKE_HANG_NTH=1"] [o_jsonl] false)?
+  rows := rows + 1
+  if !h3 then
+    fail := fail + 1
+  else ()
+
+  let h4 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "hung Usage probe: group not listed, children kept" "ok" "snapshot: 1 bin" "" "check_hang_usage" ["SNAPSHOT_TIMEOUT=1", "FAKE_HANG=grp --help", "FAKE_HANG_NTH=2"] [o_jsonl] false)?
+  rows := rows + 1
+  if !h4 then
+    fail := fail + 1
+  else ()
+
+  let h5 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "hung top-level command listing: commands []" "ok" "snapshot: 1 bin" "" "check_hang_top" ["SNAPSHOT_TIMEOUT=1", "FAKE_HANG=--help", "FAKE_HANG_NTH=2"] [o_jsonl] false)?
+  rows := rows + 1
+  if !h5 then
+    fail := fail + 1
+  else ()
+
+  let h6 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "hung options call: options []" "ok" "snapshot: 1 bin" "" "check_hang_opts" ["SNAPSHOT_TIMEOUT=1", "FAKE_HANG=--help", "FAKE_HANG_NTH=3"] [o_jsonl] false)?
+  rows := rows + 1
+  if !h6 then
+    fail := fail + 1
+  else ()
+
+  let h7 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "hung positionals call: positionals []" "ok" "snapshot: 1 bin" "" "check_hang_pos" ["SNAPSHOT_TIMEOUT=1", "FAKE_HANG=--help", "FAKE_HANG_NTH=4"] [o_jsonl] false)?
+  rows := rows + 1
+  if !h7 then
+    fail := fail + 1
+  else ()
+
+  let h8 := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) "hung mcp call: tools []" "ok" "snapshot: 1 bin" "" "check_hang_mcp" ["SNAPSHOT_MCP_TIMEOUT=1", "FAKE_HANG=mcp"] [o_jsonl] false)?
+  rows := rows + 1
+  if !h8 then
+    fail := fail + 1
+  else ()
+
+  -- Missing-tool rows (25 rows)
+  let req_tools := ["cargo", "jq", "git", "sha256sum", "timeout", "awk", "grep", "sort", "cut", "install", "mktemp", "basename", "dirname", "cmp", "diff", "head", "tail", "mkdir", "mv", "rm", "env", "cat", "test", "readlink", "tr"]
+  for i in 0 .. req_tools.len do
+    let t := req_tools[i]
+    let path_dir := (make_missing_tool_path t_dir base_path t)?
+    let ok_t := (run_snap_row t_dir base_path ruchy_bin script_path (rows + 1) (cat2 "missing tool refused: " t) "refuse" (cat3 "FAIL: " t " missing") "" "nowork" [cat2 "PATH=" path_dir] [o_jsonl] false)?
+    rows := rows + 1
+    if !ok_t then
+      fail := fail + 1
+    else ()
+
+  -- Fresh rows: binary_snapshot_fresh.ruchy
+  let row1 := "{\"schema\":\"s\",\"name\":\"n\",\"git_sha\":\"aaa\",\"binary_sha256\":\"bbb\",\"help_sha256\":\"h1\"}\n"
+  let row1g := "{\"schema\":\"s\",\"name\":\"n\",\"git_sha\":\"zzz\",\"binary_sha256\":\"bbb\",\"help_sha256\":\"h1\"}\n"
+  let row1b := "{\"schema\":\"s\",\"name\":\"n\",\"git_sha\":\"aaa\",\"binary_sha256\":\"yyy\",\"help_sha256\":\"h1\"}\n"
+  let row1h := "{\"schema\":\"s\",\"name\":\"n\",\"git_sha\":\"aaa\",\"binary_sha256\":\"bbb\",\"help_sha256\":\"h2\"}\n"
+  let row1n := "{\"schema\":\"s\",\"name\":\"other\",\"git_sha\":\"aaa\",\"binary_sha256\":\"bbb\",\"help_sha256\":\"h1\"}\n"
+  let row2 := "{\"schema\":\"s\",\"name\":\"m\",\"git_sha\":\"aaa\",\"binary_sha256\":\"bbb\",\"help_sha256\":\"k1\"}\n"
+
+  let (dr1, df1) := (run_frow t_dir ruchy_bin fresh_path "identical rows are fresh" 0 "FRESH: 1 row(s) equal" "rows: committed=1 regenerated=1" row1 row1 false)?
+  rows := rows + dr1
+  fail := fail + df1
+
+  let (dr2, df2) := (run_frow t_dir ruchy_bin fresh_path "two identical rows are fresh" 0 "FRESH: 2 row(s) equal" "" (cat2 row1 row2) (cat2 row1 row2) false)?
+  rows := rows + dr2
+  fail := fail + df2
+
+  let (dr3, df3) := (run_frow t_dir ruchy_bin fresh_path "edited help_sha256 is STALE and prints the row" 1 "STALE: regenerate" "\"help_sha256\":\"h2\"" row1 row1h false)?
+  rows := rows + dr3
+  fail := fail + df3
+
+  let (dr4, df4) := (run_frow t_dir ruchy_bin fresh_path "edit in the second row is STALE" 1 "STALE: regenerate" "" (cat2 row1 row2) (cat2 row1 row1h) false)?
+  rows := rows + dr4
+  fail := fail + df4
+
+  let (dr5, df5) := (run_frow t_dir ruchy_bin fresh_path "git_sha-only change is fresh" 0 "FRESH: 1 row(s) equal" "" row1 row1g false)?
+  rows := rows + dr5
+  fail := fail + df5
+
+  let (dr6, df6) := (run_frow t_dir ruchy_bin fresh_path "binary_sha256-only change is fresh" 0 "FRESH: 1 row(s) equal" "" row1 row1b false)?
+  rows := rows + dr6
+  fail := fail + df6
+
+  let (dr7, df7) := (run_frow t_dir ruchy_bin fresh_path "extra regenerated row is STALE" 1 "STALE: regenerate" "" row1 (cat2 row1 row2) false)?
+  rows := rows + dr7
+  fail := fail + df7
+
+  let (dr8, df8) := (run_frow t_dir ruchy_bin fresh_path "edit in the name field is STALE" 1 "STALE: regenerate" "" row1 row1n false)?
+  rows := rows + dr8
+  fail := fail + df8
+
+  let (dr9, df9) := (run_frow t_dir ruchy_bin fresh_path "empty committed refused" 1 "FAIL: 0 rows on a side" "committed=0 regenerated=1" "" row1 false)?
+  rows := rows + dr9
+  fail := fail + df9
+
+  let (dr10, df10) := (run_frow t_dir ruchy_bin fresh_path "empty regenerated refused" 1 "FAIL: 0 rows on a side" "committed=1 regenerated=0" row1 "" false)?
+  rows := rows + dr10
+  fail := fail + df10
+
+  let (dr11, df11) := (run_frow t_dir ruchy_bin fresh_path "0 rows equal 0 rows refused" 1 "FAIL: 0 rows on a side" "" "" "" false)?
+  rows := rows + dr11
+  fail := fail + df11
+
+  let (dr12, df12) := (run_frow t_dir ruchy_bin fresh_path "invalid JSON committed refused" 1 "FAIL: jq on committed side" "" "not json" row1 false)?
+  rows := rows + dr12
+  fail := fail + df12
+
+  let (dr13, df13) := (run_frow t_dir ruchy_bin fresh_path "invalid JSON regenerated refused" 1 "FAIL: jq on regenerated side" "" row1 "not json" false)?
+  rows := rows + dr13
+  fail := fail + df13
+
+  let la := join_path t_dir "la"
+  let lb := join_path t_dir "lb"
+  let _ := (write_file la row1)?
+  let _ := (write_file lb row1)?
+
+  let (mc1, mso1, merr1) := (exec ruchy_bin ["run", fresh_path, "--", join_path t_dir "nonexistent", la])?
+  let mok1 := (lab_check "fresh: missing committed file refused" 1 "FAIL: jq on committed side" (cat2 mso1 merr1) mc1 false)?
+  rows := rows + 1
+  if !mok1 then
+    fail := fail + 1
+  else ()
+
+  let (uc1, uso1, uerr1) := (exec ruchy_bin ["run", fresh_path, "--", la])?
+  let uok1 := (lab_check "fresh: one argument is a usage error" 2 "usage:" (cat2 uso1 uerr1) uc1 false)?
+  rows := rows + 1
+  if !uok1 then
+    fail := fail + 1
+  else ()
+
+  let mkstub := join_path t_dir "mkstub"
+  let _ := (mkdir_p mkstub)?
+  let mkstub_bin := join_path mkstub "mktemp"
+  let _ := (write_file mkstub_bin "#!/usr/bin/env bash\necho mktemp-stub-failure >&2\nexit 1\n")?
+  let _ := (exec_ok "chmod" ["+x", "--", mkstub_bin])?
+  let (mkc, mkso, mkerr) := (exec "env" [cat4 "PATH=" mkstub ":" base_path, ruchy_bin, "run", fresh_path, "--", la, lb])?
+  let mko := cat2 mkso mkerr
+  let mkok1 := (lab_check "fresh: a failing mktemp stops the script (exit 1)" 1 "mktemp-stub-failure" mko mkc false)?
+  rows := rows + 1
+  if !mkok1 then
+    fail := fail + 1
+  else ()
+  let mk_after_rc := if str_contains mko "FAIL: jq" then 1 else 0
+  let mkok2 := (lab_check "fresh: nothing runs after a failing mktemp" 0 "" "" mk_after_rc false)?
+  rows := rows + 1
+  if !mkok2 then
+    fail := fail + 1
+  else ()
+
+  -- No-arg zrows
+  let (z1, _) := (run_zrow t_dir (rows + 1) ruchy_bin fresh_path "regenerated equals committed -> FRESH" 0 "FRESH: 1 row(s) equal" row1 row1 false false)?
+  rows := rows + 1
+  if !z1 then
+    fail := fail + 1
+  else ()
+
+  let (z2, _) := (run_zrow t_dir (rows + 1) ruchy_bin fresh_path "regenerated differs from committed -> STALE (not self-compared)" 1 "STALE: regenerate" row1 row1h false false)?
+  rows := rows + 1
+  if !z2 then
+    fail := fail + 1
+  else ()
+
+  let (z3, _) := (run_zrow t_dir (rows + 1) ruchy_bin fresh_path "regenerated differs in the second row -> STALE" 1 "STALE: regenerate" (cat2 row1 row2) (cat2 row1 row1h) false false)?
+  rows := rows + 1
+  if !z3 then
+    fail := fail + 1
+  else ()
+
+  let (z4, _) := (run_zrow t_dir (rows + 1) ruchy_bin fresh_path "regenerated git_sha-only change -> FRESH" 0 "FRESH: 1 row(s) equal" row1 row1g false false)?
+  rows := rows + 1
+  if !z4 then
+    fail := fail + 1
+  else ()
+
+  let (z5, _) := (run_zrow t_dir (rows + 1) ruchy_bin fresh_path "regenerated 0 rows refused" 1 "FAIL: 0 rows on a side" row1 "" false false)?
+  rows := rows + 1
+  if !z5 then
+    fail := fail + 1
+  else ()
+
+  let (z6, _) := (run_zrow t_dir (rows + 1) ruchy_bin fresh_path "committed 0 rows refused" 1 "FAIL: 0 rows on a side" "" row1 false false)?
+  rows := rows + 1
+  if !z6 then
+    fail := fail + 1
+  else ()
+
+  let (z7, zo7) := (run_zrow t_dir (rows + 1) ruchy_bin fresh_path "regeneration failure refused (exit 1, stub message shown)" 1 "regen-stub-failure" row1 row1 true false)?
+  rows := rows + 1
+  if !z7 then
+    fail := fail + 1
+  else ()
+
+  let z7_after_rc := if str_contains zo7 "FAIL: jq" || str_contains zo7 "rows: committed" then 1 else 0
+  let z8 := (lab_check "fresh (no args): a failed regeneration stops before any compare" 0 "" "" z7_after_rc false)?
+  rows := rows + 1
+  if !z8 then
+    fail := fail + 1
+  else ()
+
+  let fresh_src := (read_file fresh_path)?
+  let no_suppress_rc := if str_contains fresh_src "|| true" || str_contains fresh_src "continue-on-error" then 1 else 0
+  let gok := (lab_check "fresh: no || true or continue-on-error in the script" 0 "" "" no_suppress_rc false)?
+  rows := rows + 1
+  if !gok then
+    fail := fail + 1
+  else ()
+
+  Ok (rows, fail)
+
+def run_self_test_body (t_dir : Str) (base_path : Str) (ruchy_bin : Str) (self_script : Str) (script_path : Str) (fresh_path : Str) : Result Int IoError :=
+  let o_jsonl := join_path t_dir "o.jsonl"
+
+  -- 1. Anti-vacuity unit checks on verdict_exit_code
+  if verdict_exit_code 0 0 == 0 || verdict_exit_code 1 1 == 0 || verdict_exit_code 1 0 != 0 then
+    let _ := (eprint "SELF-TEST FAIL (1): verdict_exit_code anti-vacuity broken")?
+    Ok 1
+  else
+    -- 2. CLI guard: --help exits 0, unknown arg exits 2
+    let (hrc, hout, _) := (exec ruchy_bin ["run", self_script, "--", "--help"])?
+    let (urc, _, _) := (exec ruchy_bin ["run", self_script, "--", "--bogus-arg"])?
+    if hrc != 0 || !str_contains hout "usage:" || urc != 2 then
+      let _ := (eprint "SELF-TEST FAIL (2): CLI --help / unknown arg guard failed")?
+      Ok 1
+    else
+      -- 3. Positive control: representative binary_snapshot.ruchy rows pass
+      let ok_full := (run_snap_row t_dir base_path ruchy_bin script_path 1 "self-test happy full" "ok" "snapshot: 1 bin target(s)" "" "check_full" ["LC_ALL=C.UTF-8"] [o_jsonl] true)?
+      let ok_dirty := (run_snap_row t_dir base_path ruchy_bin script_path 2 "self-test dirty refusal" "refuse" "git tree is dirty" "dirty_tracked" "nowork" [] [o_jsonl] true)?
+      if !ok_full || !ok_dirty then
+        let _ := (eprint "SELF-TEST FAIL (3): positive control against real binary_snapshot.ruchy failed")?
+        Ok 1
+      else
+        -- 4. Positive control: representative binary_snapshot_fresh.ruchy rows pass
+        let row1 := "{\"schema\":\"s\",\"name\":\"n\",\"git_sha\":\"aaa\",\"binary_sha256\":\"bbb\",\"help_sha256\":\"h1\"}\n"
+        let row1h := "{\"schema\":\"s\",\"name\":\"n\",\"git_sha\":\"aaa\",\"binary_sha256\":\"bbb\",\"help_sha256\":\"h2\"}\n"
+        let (_, f_ok) := (run_frow t_dir ruchy_bin fresh_path "st fresh" 0 "FRESH: 1 row(s) equal" "" row1 row1 true)?
+        let (_, f_stale) := (run_frow t_dir ruchy_bin fresh_path "st stale" 1 "STALE: regenerate" "" row1 row1h true)?
+        if f_ok != 0 || f_stale != 0 then
+          let _ := (eprint "SELF-TEST FAIL (4): positive control against real binary_snapshot_fresh.ruchy failed")?
+          Ok 1
+        else
+          -- 5. Negative control: broken BS_SCRIPT (always exits 0 without writing) is caught
+          let mutant_snap := join_path t_dir "mutant_snap.ruchy"
+          let _ := (write_file mutant_snap "def main : Result () IoError :=\n  exit 0\n")?
+          let bad_snap := (run_snap_row t_dir base_path ruchy_bin mutant_snap 3 "mutant snap" "ok" "snapshot: 1 bin target(s)" "" "check_full" ["LC_ALL=C.UTF-8"] [o_jsonl] true)?
+          if bad_snap then
+            let _ := (eprint "SELF-TEST FAIL (5): broken BS_SCRIPT was not caught")?
+            Ok 1
+          else
+            -- 6. Negative control: broken BS_FRESH (always exits 0 even on STALE) is caught
+            let mutant_fresh := join_path t_dir "mutant_fresh.ruchy"
+            let _ := (write_file mutant_fresh "def main : Result () IoError :=\n  let _ := (print \"FRESH: 1 row(s) equal\")?\n  exit 0\n")?
+            let (_, f_mut) := (run_frow t_dir ruchy_bin mutant_fresh "mutant fresh" 1 "STALE: regenerate" "" row1 row1h true)?
+            if f_mut == 0 then
+              let _ := (eprint "SELF-TEST FAIL (6): broken BS_FRESH was not caught")?
+              Ok 1
+            else
+              let _ := (print "SELF-TEST OK: binary_snapshot_test.ruchy assertions passed (6/6)")?
+              Ok 0
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  let mut run_st := false
+  let mut show_help := false
+  let mut bad_arg := ""
+  for i in 0 .. argv.len do
+    let a := argv[i]
+    if a == "--self-test" then
+      run_st := true
+    else if a == "-h" || a == "--help" then
+      show_help := true
+    else
+      bad_arg := a
+
+  if show_help then
+    let _ := (print "usage: ruchy run scripts/binary_snapshot_test.ruchy [-- --self-test | --help]")?
+    Ok 0
+  else if bad_arg != "" then
+    let _ := (eprint (cat2 "binary_snapshot_test: unknown arg " bad_arg))?
+    Ok 2
+  else
+    let (ruchy_bin, self_script) := (resolve_self_invocation ())?
+    if ruchy_bin == "" then
+      let _ := (eprint "FAIL: ruchy binary required (set RUCHY=...)")?
+      Ok 1
+    else
+      let base_path := (env_or "PATH" "/usr/bin:/bin")?
+      let real_jq := (find_in_path base_path "jq")?
+      let real_sha := (find_in_path base_path "sha256sum")?
+      let real_timeout := (find_in_path base_path "timeout")?
+      let real_sort := (find_in_path base_path "sort")?
+      if real_jq == "" || real_sha == "" || real_timeout == "" || real_sort == "" then
+        let _ := (eprint "FAIL: jq, sha256sum, timeout, and sort are required in PATH")?
+        Ok 1
+      else
+        let here := if self_script != "" then dirname_str self_script else "scripts"
+        let bs_script_env := (env_or "BS_SCRIPT" "")?
+        let bs_fresh_env := (env_or "BS_FRESH" "")?
+        let script_path := if bs_script_env != "" then bs_script_env else join_path here "binary_snapshot.ruchy"
+        let fresh_path := if bs_fresh_env != "" then bs_fresh_env else join_path here "binary_snapshot_fresh.ruchy"
+        let t_dir := (make_temp_dir ())?
+        let setup_res := write_stubs t_dir real_jq real_sha real_timeout real_sort
+        let final_rc := match setup_res
+          | Err _ =>
+            let _ := eprint "FAIL: could not initialize test stubs"
+            1
+          | Ok _ =>
+            if run_st then
+              match run_self_test_body t_dir base_path ruchy_bin self_script script_path fresh_path
+              | Ok code => code
+              | Err _ => 1
+            else
+              match run_full_suite t_dir base_path ruchy_bin script_path fresh_path
+              | Err _ => 1
+              | Ok (rows, fail) =>
+                let _ := print (cat4 (int_to_s rows) " rows, " (int_to_s fail) " failed")
+                verdict_exit_code rows fail
+        let _ := cleanup_dir t_dir
+        Ok final_rc
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := eprint "FAIL: unexpected runtime or I/O error"
+    exit 1

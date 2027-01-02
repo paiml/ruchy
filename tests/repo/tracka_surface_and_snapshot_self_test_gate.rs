@@ -35,13 +35,30 @@ fn tracka_surface_and_snapshot_scripts_pass_syntax_and_self_test() {
         "{script} --self-test missing pass marker {marker:?}: stdout={stdout}"
     );
 
-    let syn_test = Command::new("bash")
-        .args(["-n", "scripts/binary_snapshot_test.sh"])
+    let test_script = "scripts/binary_snapshot_test.ruchy";
+    let chk_test = Command::new(bin)
+        .args(["check", test_script])
         .output()
-        .expect("bash -n scripts/binary_snapshot_test.sh");
+        .expect("ruchy check scripts/binary_snapshot_test.ruchy");
     assert!(
-        syn_test.status.success(),
-        "bash -n scripts/binary_snapshot_test.sh failed: {}",
-        String::from_utf8_lossy(&syn_test.stderr)
+        chk_test.status.success(),
+        "ruchy check {test_script} failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&chk_test.stdout),
+        String::from_utf8_lossy(&chk_test.stderr)
+    );
+    let st_test = Command::new(bin)
+        .args(["run", test_script, "--", "--self-test"])
+        .env("RUCHY", bin)
+        .output()
+        .expect("ruchy run scripts/binary_snapshot_test.ruchy -- --self-test");
+    let st_test_stdout = String::from_utf8_lossy(&st_test.stdout);
+    assert!(
+        st_test.status.success(),
+        "{test_script} --self-test failed: stdout={st_test_stdout} stderr={}",
+        String::from_utf8_lossy(&st_test.stderr)
+    );
+    assert!(
+        st_test_stdout.contains("SELF-TEST OK: binary_snapshot_test.ruchy"),
+        "{test_script} --self-test missing pass marker: stdout={st_test_stdout}"
     );
 }
