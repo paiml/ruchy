@@ -4,10 +4,12 @@
 //!
 //! A built-in whose type has a bare type variable must treat values of
 //! that type as opaque: it may move and copy them, never inspect them.
-//! `secret` values pass through such functions. Two built-ins here take
+//! `secret` values pass through such functions. Three built-ins here take
 //! something out of `secret` (`RELEASES`): `secret.matches` gives, as a
-//! public `Bool`, whether a secret is a given public text, and
-//! `declassify authorization` sends one as the token of tool calls.
+//! public `Bool`, whether a secret is a given public text,
+//! `declassify authorization` sends one as the token of tool calls, and
+//! `exec_with_secrets` forwards explicit `(name, secret Str)` pairs into
+//! an authorized child process's environment.
 
 use crate::ast::TyExpr;
 use crate::check::{Names, Resolver};

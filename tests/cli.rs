@@ -1903,6 +1903,10 @@ fn exec_with_stdin_and_tty_secret_run_and_build_parity() {
             "secret_stdin_to_exec_with_secrets",
             "def f (s : secret Str) : Result (Int, Str, Str) IoError := exec_with_secrets \"cat\" [] \"\" [] [] s\n",
         ),
+        (
+            "secret_key_to_exec_with_secrets",
+            "def f (k : secret Str) (v : secret Str) : Result (Int, Str, Str) IoError := exec_with_secrets \"env\" [] \"\" [] [(k, v)] \"\"\n",
+        ),
     ];
     for (name, src) in secret_cases {
         let p = file(&format!("pr1-secret-{name}.ruchy"), src);
@@ -1921,7 +1925,7 @@ fn exec_with_stdin_and_tty_secret_run_and_build_parity() {
     let ews_prog = file(
         "exec-with-secrets-parity.ruchy",
         concat!(
-            "def main : Result (Bool, Bool, Bool, Bool, Bool) IoError :=\n",
+            "def main : Result (Bool, Bool, Bool, Bool, Bool, Bool) IoError :=\n",
             "  let hf := (secret_env \"HF_TOKEN\")?\n",
             "  let (c1, o1, _) := (exec_with_secrets \"printenv\" [\"HF_TOKEN\"] \"\" [] [(\"HF_TOKEN\", hf)] \"\")?\n",
             "  let forwarded_ok := c1 == 0 && str_trim o1 == \"hf_880_authorized\"\n",
@@ -1935,7 +1939,10 @@ fn exec_with_stdin_and_tty_secret_run_and_build_parity() {
             "  let bad_key_denied := match exec_with_secrets \"true\" [] \"\" [] [(\"BAD=KEY\", hf)] \"\"\n",
             "    | Err Denied => true\n",
             "    | _ => false\n",
-            "  Ok (forwarded_ok, unlisted_scrubbed, plain_scrubbed, overlap_denied, bad_key_denied)\n",
+            "  let bad_nul_denied := match exec_with_secrets \"true\" [] \"\" [] [(\"HF_TOKEN\", \"bad\\0val\")] \"\"\n",
+            "    | Err Denied => true\n",
+            "    | _ => false\n",
+            "  Ok (forwarded_ok, unlisted_scrubbed, plain_scrubbed, overlap_denied, bad_key_denied, bad_nul_denied)\n",
         ),
     );
     let (prove_rc, _, prove_err) = ruchy(&["prove", &ews_prog]);
@@ -1957,10 +1964,32 @@ fn exec_with_stdin_and_tty_secret_run_and_build_parity() {
         assert_eq!(out.status.code(), Some(0), "{label} exec_with_secrets exit");
         assert_eq!(
             String::from_utf8_lossy(&out.stdout),
-            "Ok (true, true, true, true, true)\n",
+            "Ok (true, true, true, true, true, true)\n",
             "{label} exec_with_secrets output"
         );
     }
+
+    // 4c. Standalone `exec_with_secrets` (no `exec_with`, no `secret_env`, no other IO/EXEC):
+    //     proves `assemble_runtime` emits `proc_exec_with_secrets` via `"proc_"` trigger.
+    let ews_solo_prog = file(
+        "exec-with-secrets-solo.ruchy",
+        concat!(
+            "def main : Result Int IoError :=\n",
+            "  let (rc, _, _) := (exec_with_secrets \"true\" [] \"\" [] [] \"\")?\n",
+            "  Ok rc\n",
+        ),
+    );
+    let ews_solo_bin = build_bin(&ews_solo_prog, "exec-with-secrets-solo-bin");
+    assert_eq!(
+        ruchy(&["run", &ews_solo_prog]),
+        (OK, "Ok 0\n".to_string(), String::new()),
+        "run standalone exec_with_secrets"
+    );
+    let solo_out = Command::new(&ews_solo_bin)
+        .output()
+        .expect("run built standalone exec_with_secrets");
+    assert_eq!(solo_out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&solo_out.stdout), "Ok 0\n");
 
     // 5. read_tty_secret fails closed (never hangs, never reads stdin) when no controlling TTY.
     #[cfg(unix)]
