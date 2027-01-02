@@ -34,6 +34,8 @@ pub mod cli;
 mod clock;
 mod code;
 pub mod contract;
+#[cfg(not(target_family = "wasm"))]
+pub mod corpus;
 pub mod det_math;
 pub mod effect;
 pub mod english;
@@ -49,6 +51,8 @@ mod jit;
 pub mod json;
 #[cfg(not(target_family = "wasm"))]
 mod judge;
+#[cfg(not(target_family = "wasm"))]
+pub mod kernel_ir;
 #[cfg(not(target_family = "wasm"))]
 pub mod lean;
 pub mod lean_ir;
@@ -68,6 +72,8 @@ pub mod parse;
 mod place;
 pub mod policy;
 pub mod prelude;
+#[cfg(not(target_family = "wasm"))]
+pub mod pretrain;
 mod proc;
 pub mod rattle;
 pub mod recipe;

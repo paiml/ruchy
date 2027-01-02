@@ -197,7 +197,7 @@ fn strip_opts(args: &[String]) -> Result<(vm::Engine, CliOpts, Vec<String>), Str
     let mut rest = Vec::with_capacity(args.len());
     let mut args = args.iter();
     while let Some(arg) = args.next() {
-        if arg == "--" {
+        if arg == "--" || (rest.is_empty() && arg == "corpus") {
             rest.push(arg.clone());
             rest.extend(args.cloned());
             break;
@@ -245,6 +245,68 @@ pub fn run_with(
     status
 }
 
+#[cfg(not(target_family = "wasm"))]
+fn pretrain_outcome(res: Result<String, (String, i32)>) -> Outcome {
+    match res {
+        Ok(s) => (Ok(s), OK),
+        Err((e, c)) => (
+            Err(e),
+            u8::try_from(c).ok().filter(|&n| n != 0).unwrap_or(1),
+        ),
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn pretrain_cli(command: &str, tail: &[String]) -> Option<Outcome> {
+    if !matches!(command, "check" | "transpile") {
+        return None;
+    }
+    let [flag, schema, rest @ ..] = tail else {
+        return None;
+    };
+    if flag != "--schema" {
+        return None;
+    }
+    if schema != "pretrain" {
+        return Some((
+            Err(format!(
+                "unknown --schema `{schema}` (expected `pretrain`)\n"
+            )),
+            USAGE,
+        ));
+    }
+    let refs: Vec<&str> = rest.iter().map(String::as_str).collect();
+    Some(match (command, refs.as_slice()) {
+        ("check", [file]) if !file.starts_with("--") => {
+            pretrain_outcome(crate::pretrain::cli_check(file))
+        }
+        ("check", []) => (
+            Err("missing file for `check --schema pretrain <file>`\n".to_string()),
+            USAGE,
+        ),
+        ("transpile", [file]) if !file.starts_with("--") => {
+            pretrain_outcome(crate::pretrain::cli_transpile(file, None))
+        }
+        ("transpile", ["--out", dir, file]) | ("transpile", [file, "--out", dir])
+            if !dir.starts_with("--") && !file.starts_with("--") =>
+        {
+            pretrain_outcome(crate::pretrain::cli_transpile(file, Some(dir)))
+        }
+        ("transpile", []) | ("transpile", ["--out", _]) => (
+            Err(
+                "missing file for `transpile --schema pretrain [--out <dir>] <file>`\n".to_string(),
+            ),
+            USAGE,
+        ),
+        _ => (
+            Err(format!(
+                "invalid arguments for `{command} --schema pretrain`\n"
+            )),
+            USAGE,
+        ),
+    })
+}
+
 /// The commands that need more of the system than WebAssembly has.
 #[cfg(not(target_family = "wasm"))]
 fn on_host(
@@ -254,6 +316,9 @@ fn on_host(
     err: &mut dyn Write,
 ) -> Option<Outcome> {
     let (command, tail) = rest.split_first()?;
+    if let Some(done) = pretrain_cli(command, tail) {
+        return Some(done);
+    }
     let help = subcommand_help(command);
     Some(match (command.as_str(), tail) {
         ("bake", _) => bake_cli(tail),
@@ -262,6 +327,10 @@ fn on_host(
         ("build", _) => crate::build::cli(tail, &help),
         ("replace", _) => crate::replace::cli(tail, &help),
         ("judge", _) => crate::judge::cli(tail, &help),
+        ("corpus", _) => crate::corpus::cli(
+            tail,
+            "ruchy corpus export --format aprtok-jsonl --out <dir> [--src <dir>] [--include-dir <label>=<dir> ...]\n",
+        ),
         ("run", [flag, apr, file]) if flag == "--policy" && !file.starts_with("--") => {
             run_with_policy(apr, file, &[], format_json, out)
         }
