@@ -17,13 +17,18 @@ def cat3 (a : Str) (b : Str) (c : Str) : Str :=
 def cat4 (a : Str) (b : Str) (c : Str) (d : Str) : Str :=
   str_join "" [a, b, c, d]
 
-def safe_slice (s : Str) (start : Nat) (end_i : Nat) : Str :=
-  let cs := str_split s ""
-  if start >= end_i || start >= cs.len then
-    ""
+def forward_output (out : Str) (err : Str) : Result () IoError :=
+  let ot := str_trim out
+  let et := str_trim err
+  let _ := if ot != "" then
+    let _ := (print ot)?
+    ()
+  else ()
+  if et != "" then
+    let _ := (eprint et)?
+    Ok ()
   else
-    let hi := if end_i > cs.len then cs.len else end_i
-    str_slice s start hi
+    Ok ()
 
 def is_file_bool (p : Str) : Result Bool IoError :=
   match is_file p
@@ -91,13 +96,14 @@ def find_ruchy_bin (u : ()) : Result (Option Str) IoError :=
         else
           Ok None
 
-def run_learning_and_publish (dry_run : Bool) (ver : Str) (tag : Str) (model_repo : Str) (dataset_repo : Str) (work_dir : Str) (script_dir : Str) (ledger_dir : Str) (ledger_path : Str) (ruchy_gate_bin : Str) (pub_env : Vec (Str, Str) ?) (has_cargo_tok : Bool) (cargo_tok_res : Result (secret Str) IoError) (has_hf_tok : Bool) (hf_tok_res : Result (secret Str) IoError) (learn_tmp : Str) (index_sleep_ms : Nat) : Result Int IoError :=
+def run_learning_and_publish (dry_run : Bool) (ver : Str) (tag : Str) (model_repo : Str) (dataset_repo : Str) (work_dir : Str) (script_dir : Str) (ledger_dir : Str) (ledger_path : Str) (pub_env : Vec (Str, Str) ?) (has_cargo_tok : Bool) (cargo_tok_res : Result (secret Str) IoError) (has_hf_tok : Bool) (hf_tok_res : Result (secret Str) IoError) (learn_tmp : Str) (index_sleep_ms : Nat) : Result Int IoError :=
   let _ := (print "\nStep 1: Pre-release self-play teaching/learning & clean HF bundle export")?
   let _ := (print "------------------------------------------------------------------------")?
   let target_dir := path_join learn_tmp "target"
-  let (brc, _, berr) := (exec_with "cargo" ["build", "--release", "--locked", "--target-dir", target_dir, "-q"] work_dir pub_env "")?
+  let (brc, bout, berr) := (exec_with "cargo" ["build", "--release", "--locked", "--target-dir", target_dir, "-q"] work_dir pub_env "")?
   if brc != 0 then
-    let _ := (eprint (cat2 "Error: cargo build --release failed: " berr))?
+    let _ := (forward_output bout berr)?
+    let _ := (eprint "Error: cargo build --release failed")?
     Ok 1
   else
     let ruchy_bin := path_join learn_tmp "target/release/ruchy"
@@ -109,18 +115,21 @@ def run_learning_and_publish (dry_run : Bool) (ver : Str) (tag : Str) (model_rep
     let hf_bundle_dir := path_join learn_tmp "hf-bundle"
 
     -- All learning commands run via scrubbed exec_with (ZERO secrets forwarded)
-    let (rc_init, _, _) := (exec_with ruchy_bin ["lm", "--init", init_apr, "--seed", "42"] work_dir pub_env "")?
+    let (rc_init, o_init, e_init) := (exec_with ruchy_bin ["lm", "--init", init_apr, "--seed", "42"] work_dir pub_env "")?
     if rc_init != 0 then
+      let _ := (forward_output o_init e_init)?
       let _ := (eprint "Error: ruchy lm --init failed")?
       Ok 1
     else
-      let (rc_pre, _, _) := (exec_with ruchy_bin ["lm", "--pretrain", init_apr, "corpus", "--steps", "32", "--out", teacher_apr] work_dir pub_env "")?
+      let (rc_pre, o_pre, e_pre) := (exec_with ruchy_bin ["lm", "--pretrain", init_apr, "corpus", "--steps", "32", "--out", teacher_apr] work_dir pub_env "")?
       if rc_pre != 0 then
+        let _ := (forward_output o_pre e_pre)?
         let _ := (eprint "Error: ruchy lm --pretrain failed")?
         Ok 1
       else
-        let (rc_sp, sp_out, _) := (exec_with ruchy_bin ["lm", "--self-play", init_apr, teacher_apr, "--rounds", "6", "--out", promoted_apr, "--emit-dir", triples_dir] work_dir pub_env "")?
+        let (rc_sp, sp_out, sp_err) := (exec_with ruchy_bin ["lm", "--self-play", init_apr, teacher_apr, "--rounds", "6", "--out", promoted_apr, "--emit-dir", triples_dir] work_dir pub_env "")?
         if rc_sp != 0 then
+          let _ := (forward_output sp_out sp_err)?
           let _ := (eprint "Error: ruchy lm --self-play failed")?
           Ok 1
         else
@@ -129,18 +138,20 @@ def run_learning_and_publish (dry_run : Bool) (ver : Str) (tag : Str) (model_rep
             let _ := (eprint "Error: self-play did not emit 6 bundles")?
             Ok 1
           else
-            let (rc_pol, _, _) := (exec_with ruchy_bin ["policy", "--train", policy_apr, "corpus/loop.ruchy"] work_dir pub_env "")?
+            let (rc_pol, o_pol, e_pol) := (exec_with ruchy_bin ["policy", "--train", policy_apr, "corpus/loop.ruchy"] work_dir pub_env "")?
             if rc_pol != 0 then
+              let _ := (forward_output o_pol e_pol)?
               let _ := (eprint "Error: ruchy policy --train failed")?
               Ok 1
             else
               let export_script := path_join script_dir "export-hf-bundle.ruchy"
-              let (rc_st, _, _) := (exec_with ruchy_gate_bin ["run", export_script, "--", "--self-test"] work_dir pub_env "")?
+              let export_env := append_env pub_env "RUCHY" ruchy_bin
+              let (rc_st, o_st, e_st) := (exec_with ruchy_bin ["run", export_script, "--", "--self-test"] work_dir export_env "")?
+              let _ := (forward_output o_st e_st)?
               if rc_st != 0 then
                 let _ := (eprint "Error: export-hf-bundle.ruchy --self-test failed")?
                 Ok 1
               else
-                let export_env := append_env pub_env "RUCHY" ruchy_bin
                 let rc_exp := if !dry_run && has_hf_tok then
                   let _ := (mkdir_p ledger_dir)?
                   let now_ms := (now_epoch_ms ())?
@@ -150,7 +161,7 @@ def run_learning_and_publish (dry_run : Bool) (ver : Str) (tag : Str) (model_rep
                   let _ := (print "------------------------------------------------------------------------------------------")?
                   match hf_tok_res
                   | Ok hf_tok =>
-                    let (erc, _, _) := (exec_with_secrets ruchy_gate_bin [
+                    let (erc, eout, eerr) := (exec_with_secrets ruchy_bin [
                       "run", export_script, "--",
                       "--out", hf_bundle_dir,
                       "--lm", promoted_apr,
@@ -159,16 +170,18 @@ def run_learning_and_publish (dry_run : Bool) (ver : Str) (tag : Str) (model_rep
                       "--model-repo", model_repo,
                       "--dataset-repo", dataset_repo
                     ] work_dir export_env [("HF_TOKEN", hf_tok)] "")?
+                    let _ := (forward_output eout eerr)?
                     erc
                   | Err _ => 1
                 else
-                  let (erc, _, _) := (exec_with ruchy_gate_bin [
+                  let (erc, eout, eerr) := (exec_with ruchy_bin [
                     "run", export_script, "--",
                     "--out", hf_bundle_dir,
                     "--lm", promoted_apr,
                     "--policy", policy_apr,
                     "--triples", triples_dir
                   ] work_dir export_env "")?
+                  let _ := (forward_output eout eerr)?
                   erc
                 if rc_exp != 0 then
                   let _ := (eprint "Error: export-hf-bundle.ruchy failed")?
@@ -183,11 +196,13 @@ def run_learning_and_publish (dry_run : Bool) (ver : Str) (tag : Str) (model_rep
                   let rc_pub := if has_cargo_tok then
                     match cargo_tok_res
                     | Ok c_tok =>
-                      let (prc, _, _) := (exec_with_secrets "cargo" pub_args work_dir pub_env [("CARGO_REGISTRY_TOKEN", c_tok)] "")?
+                      let (prc, pout, perr) := (exec_with_secrets "cargo" pub_args work_dir pub_env [("CARGO_REGISTRY_TOKEN", c_tok)] "")?
+                      let _ := (forward_output pout perr)?
                       prc
                     | Err _ => 1
                   else
-                    let (prc, _, _) := (exec_with "cargo" pub_args work_dir pub_env "")?
+                    let (prc, pout, perr) := (exec_with "cargo" pub_args work_dir pub_env "")?
+                    let _ := (forward_output pout perr)?
                     prc
                   if rc_pub != 0 then
                     let _ := (eprint "Error: cargo publish failed")?
@@ -289,13 +304,16 @@ def publish_flow (dry_run : Bool) (resume_release : Str) (model_repo : Str) (dat
             if preflight_ok then
               let gate_script := path_join script_dir "deploy-cadence-gate.ruchy"
               let gate_rc := if resume_release != "" then
-                let (rc, _, _) := (exec_with ruchy_gate_bin ["run", gate_script, "--", "--resume-release", resume_release, "--ledger", ledger_path] work_dir pub_env "")?
+                let (rc, gout, gerr) := (exec_with ruchy_gate_bin ["run", gate_script, "--", "--resume-release", resume_release, "--ledger", ledger_path] work_dir pub_env "")?
+                let _ := (forward_output gout gerr)?
                 rc
               else if has_hf_tok then
-                let (rc, _, _) := (exec_with ruchy_gate_bin ["run", gate_script, "--", "--check-hf", "--hf-model-repo", model_repo, "--hf-dataset-repo", dataset_repo, "--ledger", ledger_path] work_dir pub_env "")?
+                let (rc, gout, gerr) := (exec_with ruchy_gate_bin ["run", gate_script, "--", "--check-hf", "--hf-model-repo", model_repo, "--hf-dataset-repo", dataset_repo, "--ledger", ledger_path] work_dir pub_env "")?
+                let _ := (forward_output gout gerr)?
                 rc
               else
-                let (rc, _, _) := (exec_with ruchy_gate_bin ["run", gate_script, "--", "--ledger", ledger_path] work_dir pub_env "")?
+                let (rc, gout, gerr) := (exec_with ruchy_gate_bin ["run", gate_script, "--", "--ledger", ledger_path] work_dir pub_env "")?
+                let _ := (forward_output gout gerr)?
                 rc
               if gate_rc != 0 then
                 let _ := (eprint "Error: deploy-cadence-gate failed")?
@@ -307,8 +325,9 @@ def publish_flow (dry_run : Bool) (resume_release : Str) (model_repo : Str) (dat
             if preflight_ok && has_hf_tok then
               match hf_tok_res
               | Ok hf_tok =>
-                let (wrc, _, _) := (exec_with_secrets "sh" ["-c", hf_whoami_trampoline ()] work_dir pub_env [("HF_TOKEN", hf_tok)] "")?
+                let (wrc, _, werr) := (exec_with_secrets "sh" ["-c", hf_whoami_trampoline ()] work_dir pub_env [("HF_TOKEN", hf_tok)] "")?
                 if wrc != 0 then
+                  let _ := (forward_output "" werr)?
                   let _ := (eprint "Error: HF_TOKEN failed live whoami-v2 auth check")?
                   preflight_ok := false
                 else ()
@@ -321,7 +340,7 @@ def publish_flow (dry_run : Bool) (resume_release : Str) (model_repo : Str) (dat
             Ok 1
           else
             let learn_tmp := (mktemp_dir "publish-crates-learn")?
-            let res := run_learning_and_publish dry_run ver tag model_repo dataset_repo work_dir script_dir ledger_dir ledger_path ruchy_gate_bin pub_env has_cargo_tok cargo_tok_res has_hf_tok hf_tok_res learn_tmp index_sleep_ms
+            let res := run_learning_and_publish dry_run ver tag model_repo dataset_repo work_dir script_dir ledger_dir ledger_path pub_env has_cargo_tok cargo_tok_res has_hf_tok hf_tok_res learn_tmp index_sleep_ms
             let _ := remove_temp_dir learn_tmp
             res
 
@@ -420,6 +439,7 @@ def self_test_body (tmp : Str) : Result Int IoError :=
     "fi",
     "if [ \"$sub\" = \"publish\" ]; then",
     "  echo \"CARGO_PUBLISH_TOK=${CARGO_REGISTRY_TOKEN:-UNSET}\" >> \"$log\"",
+    "  echo \"CARGO_PUBLISH_HF=${HF_TOKEN:-UNSET}\" >> \"$log\"",
     "  echo \"CARGO_PUBLISH_ARGS=$*\" >> \"$log\"",
     "  exit 0",
     "fi",
@@ -444,9 +464,11 @@ def self_test_body (tmp : Str) : Result Int IoError :=
   ]
   let _ := (write_exec_script (path_join stub_bin "git") git_sh)?
 
+  let curl_flag := path_join tmp "curl_invoked.flag"
   let curl_sh := str_join "\n" [
     "#!/bin/sh",
     "set -eu",
+    "if [ -n \"${STUB_CURL_FLAG:-}\" ]; then : > \"$STUB_CURL_FLAG\"; fi",
     "log=\"${STUB_LOG:-/dev/null}\"",
     "case \"$*\" in",
     "  *whoami-v2*)",
@@ -472,7 +494,7 @@ def self_test_body (tmp : Str) : Result Int IoError :=
   let _ := (write_exec_script (path_join stub_bin "curl") curl_sh)?
 
   let cur_path := (env_or "PATH" "/usr/bin:/bin")?
-  let base_env := [("PATH", cat3 stub_bin ":" cur_path), ("HOME", home_d), ("STUB_LOG", log_file)]
+  let base_env := [("PATH", cat3 stub_bin ":" cur_path), ("HOME", home_d), ("STUB_LOG", log_file), ("STUB_CURL_FLAG", curl_flag)]
 
   let c_tok_path := path_join tmp "cargo_tok"
   let _ := (write_file c_tok_path "cargo_live_tok_123")?
@@ -498,6 +520,7 @@ def self_test_body (tmp : Str) : Result Int IoError :=
     && str_contains log_live "EXPORT_HF_TOK=hf_live_tok_456"
     && str_contains log_live "EXPORT_CARGO_TOK=UNSET"
     && str_contains log_live "CARGO_PUBLISH_TOK=cargo_live_tok_123"
+    && str_contains log_live "CARGO_PUBLISH_HF=UNSET"
     && !str_contains log_live "LEAK_IN_"
     && str_contains ledger_txt "\"in_progress_tag\":\"\""
 
@@ -548,6 +571,28 @@ def self_test_body (tmp : Str) : Result Int IoError :=
   let rc_cad := (publish_flow false "" "paiml/ruchy-lm" "paiml/ruchy-corpus" repo scripts_d home_d stub_ruchy cad_env (secret_file c_tok_path) (Err NotFound) 0)?
   let ok10 := rc_cad != 0
 
+  -- 11. Isolated trampoline injection controls for hf_whoami_trampoline:
+  --     valid prefix + quote / backslash / newline must fail BEFORE curl is ever invoked.
+  let bad_q_path := path_join tmp "hf_bad_q"
+  let _ := (write_file bad_q_path "hf_live_tok_456\"injected")?
+  let _ := remove_file curl_flag
+  let rc_bq := (publish_flow false "" "paiml/ruchy-lm" "paiml/ruchy-corpus" repo scripts_d home_d stub_ruchy base_env (secret_file c_tok_path) (secret_file bad_q_path) 0)?
+  let bq_ok := rc_bq != 0 && !(is_file_bool curl_flag)?
+
+  let bad_bs_path := path_join tmp "hf_bad_bs"
+  let _ := (write_file bad_bs_path "hf_live_tok_456\\injected")?
+  let _ := remove_file curl_flag
+  let rc_bbs := (publish_flow false "" "paiml/ruchy-lm" "paiml/ruchy-corpus" repo scripts_d home_d stub_ruchy base_env (secret_file c_tok_path) (secret_file bad_bs_path) 0)?
+  let bbs_ok := rc_bbs != 0 && !(is_file_bool curl_flag)?
+
+  let bad_nl_path := path_join tmp "hf_bad_nl"
+  let _ := (write_file bad_nl_path "hf_live_tok_456\ninjected")?
+  let _ := remove_file curl_flag
+  let rc_bnl := (publish_flow false "" "paiml/ruchy-lm" "paiml/ruchy-corpus" repo scripts_d home_d stub_ruchy base_env (secret_file c_tok_path) (secret_file bad_nl_path) 0)?
+  let bnl_ok := rc_bnl != 0 && !(is_file_bool curl_flag)?
+
+  let ok11 := bq_ok && bbs_ok && bnl_ok
+
   if !ok1 then
     let _ := (eprint "self-test FAIL: positive dry-run flow failed")?
     Ok 1
@@ -578,8 +623,11 @@ def self_test_body (tmp : Str) : Result Int IoError :=
   else if !ok10 then
     let _ := (eprint "self-test FAIL: failing cadence gate was accepted")?
     Ok 1
+  else if !ok11 then
+    let _ := (eprint "self-test FAIL: hf_whoami_trampoline injection guard failed")?
+    Ok 1
   else
-    let _ := (print "publish-crates: --self-test PASS (10/10)")?
+    let _ := (print "publish-crates: --self-test PASS (11/11)")?
     Ok 0
 
 def self_test (u : ()) : Result Int IoError :=
@@ -642,7 +690,9 @@ def run_main (u : ()) : Result Int IoError :=
     self_test ()
   else
     let home_dir := (env_or "HOME" "/tmp")?
-    let ruchy_gate_bin := (env_or "RUCHY" "ruchy")?
+    let ruchy_gate_bin := match (find_ruchy_bin ())?
+      | Some b => b
+      | None => "ruchy"
     publish_flow dry_run resume_release model_repo dataset_repo "." "scripts" home_dir ruchy_gate_bin [] (secret_env "CARGO_REGISTRY_TOKEN") (secret_env "HF_TOKEN") 30000
 
 def main : Result () IoError :=
