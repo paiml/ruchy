@@ -128,10 +128,12 @@ fn remove_file(path: &str) -> Result<Result<(), u32>, Fault> {
     }
 }
 
-/// `exit`: flushes standard output and stops the process with `code` clamped to `0..=255`.
+/// `exit`: flushes standard output and stops the process with `code` in `0..=255`.
+/// Negative codes fail closed as `1`; codes above `255` clamp to `255`.
 fn exit_process(code: i64) -> Result<Result<(), u32>, Fault> {
     let _ = std::io::Write::flush(&mut std::io::stdout());
-    std::process::exit(code.clamp(0, 255) as i32);
+    let status = if code < 0 { 1 } else { code.min(255) as i32 };
+    std::process::exit(status);
 }
 
 /// `secret_env`: the variable of the environment with this name.

@@ -1109,7 +1109,7 @@ fn io_exit_append_remove_cli_and_transpiled_parity() {
         build_and_run(&exit_prog, "io-exit3-bin"),
         (3, "before\n".to_string(), String::new())
     );
-    for (idx, (input, want)) in [(0, 0), (-5, 0), (999, 255)].iter().enumerate() {
+    for (idx, (input, want)) in [(0, 0), (-1, 1), (-5, 1), (999, 255)].iter().enumerate() {
         let p = file(
             &format!("io-exit-clamp-{idx}.ruchy"),
             &format!("def main : Result () IoError := exit ({input})\n"),
@@ -1148,7 +1148,7 @@ fn io_exit_append_remove_cli_and_transpiled_parity() {
     );
     assert_eq!(
         ruchy(&["run", &append_missing]),
-        (OK, "Err NotFound\n".to_string(), String::new())
+        (REJECTED, "Err NotFound\n".to_string(), String::new())
     );
 
     // 2b. append_file creates a missing file, appends consecutively, and returns per-call byte counts.
@@ -1220,13 +1220,13 @@ fn io_exit_append_remove_cli_and_transpiled_parity() {
         );
         assert_eq!(
             ruchy(&["run", &bad]),
-            (OK, "Err Denied\n".to_string(), String::new()),
+            (REJECTED, "Err Denied\n".to_string(), String::new()),
             "run unsafe remove_file {lit}"
         );
         if idx < 6 || lit == "a/" || lit == "a/." || lit == "a\\0b" || lit == "../x" {
             assert_eq!(
                 build_and_run(&bad, &format!("io-rm-bad-{idx}-bin")),
-                (OK, "Err Denied\n".to_string(), String::new()),
+                (REJECTED, "Err Denied\n".to_string(), String::new()),
                 "build unsafe remove_file {lit}"
             );
         }
@@ -1246,7 +1246,7 @@ fn io_exit_append_remove_cli_and_transpiled_parity() {
     assert!(!victim.exists());
     assert_eq!(
         ruchy(&["run", &rm_ok]),
-        (OK, "Err NotFound\n".to_string(), String::new())
+        (REJECTED, "Err NotFound\n".to_string(), String::new())
     );
 
     std::fs::write(&victim, "bye").unwrap();
@@ -1553,7 +1553,7 @@ fn fs_and_scoped_tempdir_cli_and_transpiled_parity() {
         );
         assert_eq!(
             ruchy(&["run", &p]),
-            (OK, "Err Denied\n".to_string(), String::new()),
+            (REJECTED, "Err Denied\n".to_string(), String::new()),
             "run refusal {tag}"
         );
         if matches!(
@@ -1562,7 +1562,7 @@ fn fs_and_scoped_tempdir_cli_and_transpiled_parity() {
         ) {
             assert_eq!(
                 build_and_run(&p, &format!("fs-refuse-{tag}-bin")),
-                (OK, "Err Denied\n".to_string(), String::new()),
+                (REJECTED, "Err Denied\n".to_string(), String::new()),
                 "build refusal {tag}"
             );
         }
@@ -2191,4 +2191,111 @@ fn time_and_sha256_cli_and_transpiled_parity() {
             "{name} must report secret-taint rejection, got: {err}"
         );
     }
+}
+
+#[test]
+fn fail_closed_exit_status_on_main_result_err_and_negative_exit_codes() {
+    let run_packed = |src: &str| -> (u8, String, String) {
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let status =
+            ruchy::cli::run_packed_with_args(src, ruchy::wasm::TERSE, &[], &mut out, &mut err);
+        (
+            status,
+            String::from_utf8(out).expect("utf8 stdout"),
+            String::from_utf8(err).expect("utf8 stderr"),
+        )
+    };
+
+    // 1. Returning Err from main : Result T E (including via `?`) exits REJECTED (1)
+    //    across interpreter, JIT, --format json, packed WASM runtime, and transpiled Rust.
+    let err_src = "def main : Result () IoError :=\n  let _ := (exec \"/nonexistent-ruchy-833-binary\" [])?\n  Ok ()\n";
+    let err_file = file("exit-status-main-err.ruchy", err_src);
+    let want_err = (REJECTED, "Err NotFound\n".to_string(), String::new());
+    assert_eq!(ruchy(&["run", "--engine", "vm", &err_file]), want_err);
+    assert_eq!(ruchy(&["run", "--engine", "jit", &err_file]), want_err);
+    assert_eq!(run_packed(err_src), want_err);
+    assert_eq!(
+        build_and_run(&err_file, "exit-status-main-err-bin"),
+        want_err
+    );
+    let (json_status, json_out, json_err) = ruchy(&["run", "--format", "json", &err_file]);
+    assert_eq!((json_status, json_err.as_str()), (REJECTED, ""));
+    assert!(json_out.contains("\"ok\":false"), "{json_out}");
+    assert!(
+        json_out.contains("\"value\":\"Err NotFound\""),
+        "{json_out}"
+    );
+
+    // 2. Returning Ok from main : Result T E still exits OK (0) across all backends.
+    let ok_src = "def main : Result () IoError := Ok ()\n";
+    let ok_file = file("exit-status-main-ok.ruchy", ok_src);
+    let want_ok = (OK, "Ok ()\n".to_string(), String::new());
+    assert_eq!(ruchy(&["run", "--engine", "vm", &ok_file]), want_ok);
+    assert_eq!(ruchy(&["run", "--engine", "jit", &ok_file]), want_ok);
+    assert_eq!(run_packed(ok_src), want_ok);
+    assert_eq!(build_and_run(&ok_file, "exit-status-main-ok-bin"), want_ok);
+
+    // 3. Negative exit codes (including -1 and i64::MIN) fail closed as 1,
+    //    0 stays 0, 1..=255 stays n, and >255 clamps to 255 across all backends.
+    let exit_cases = [
+        ("zero", "0", 0u8),
+        ("neg1", "0 - 1", 1u8),
+        ("neg5", "0 - 5", 1u8),
+        ("i64min", "0 - 9223372036854775807 - 1", 1u8),
+        ("code42", "42", 42u8),
+        ("over255", "999", 255u8),
+    ];
+    for (tag, expr, want) in exit_cases {
+        let src = format!("def main : Result () IoError := exit ({expr})\n");
+        let p = file(&format!("exit-status-exit-{tag}.ruchy"), &src);
+        let expected = (want, String::new(), String::new());
+        assert_eq!(
+            ruchy(&["run", "--engine", "vm", &p]),
+            expected,
+            "vm exit {tag}"
+        );
+        assert_eq!(
+            ruchy(&["run", "--engine", "jit", &p]),
+            expected,
+            "jit exit {tag}"
+        );
+        assert_eq!(run_packed(&src), expected, "packed exit {tag}");
+        assert_eq!(
+            build_and_run(&p, &format!("exit-status-exit-{tag}-bin")),
+            expected,
+            "rust exit {tag}"
+        );
+    }
+
+    // 4. Custom non-Result sum type returning variant tag 1 exits OK (0) —
+    //    detection checks the Result type, not merely variant tag 1.
+    let custom_src = "type MySum := | Good Int | Bad Int\ndef main : MySum := Bad 7\n";
+    let custom_file = file("exit-status-custom-sum.ruchy", custom_src);
+    let want_custom = (OK, "Bad 7\n".to_string(), String::new());
+    assert_eq!(ruchy(&["run", "--engine", "vm", &custom_file]), want_custom);
+    assert_eq!(
+        ruchy(&["run", "--engine", "jit", &custom_file]),
+        want_custom
+    );
+    assert_eq!(run_packed(custom_src), want_custom);
+    assert_eq!(
+        build_and_run(&custom_file, "exit-status-custom-sum-bin"),
+        want_custom
+    );
+
+    // 5. `secret (Result Int Int)` never leaks its hidden Ok/Err tag via exit code.
+    let secret_src = "def main : secret (Result Int Int) := Err 1\n";
+    let secret_file = file("exit-status-secret-result.ruchy", secret_src);
+    let want_secret = (OK, "<secret>\n".to_string(), String::new());
+    assert_eq!(ruchy(&["run", "--engine", "vm", &secret_file]), want_secret);
+    assert_eq!(
+        ruchy(&["run", "--engine", "jit", &secret_file]),
+        want_secret
+    );
+    assert_eq!(run_packed(secret_src), want_secret);
+    assert_eq!(
+        build_and_run(&secret_file, "exit-status-secret-result-bin"),
+        want_secret
+    );
 }

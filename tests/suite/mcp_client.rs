@@ -122,8 +122,18 @@ static NEXT: AtomicUsize = AtomicUsize::new(0);
 fn gives_as(src: &str, token: Option<&str>) -> String {
     let name = format!("client-{}.ruchy", NEXT.fetch_add(1, Ordering::SeqCst));
     let (status, out, err) = ruchy("run", &file(&name, src), token);
-    assert_eq!((status, err.as_str()), (OK, ""), "{src}");
-    out.trim_end().to_string()
+    let trimmed = out.trim_end().to_string();
+    let expected_status = if trimmed
+        .lines()
+        .last()
+        .is_some_and(|line| line.starts_with("Err "))
+    {
+        REJECTED
+    } else {
+        OK
+    };
+    assert_eq!((status, err.as_str()), (expected_status, ""), "{src}");
+    trimmed
 }
 
 fn gives(src: &str) -> String {
