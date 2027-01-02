@@ -1,0 +1,404 @@
+-- Compares the rows of scripts/measure-caps.sh with their limits. Fails when a
+-- measure is over its limit, has none, was not taken, or stands twice.
+--
+--   ruchy run scripts/check-caps.ruchy -- MEASURED.tsv LIMITS.tsv
+--   ruchy run scripts/check-caps.ruchy -- --self-test
+
+def cat2 (a : Str) (b : Str) : Str :=
+  str_join "" [a, b]
+
+def cat3 (a : Str) (b : Str) (c : Str) : Str :=
+  str_join "" [a, b, c]
+
+def cat4 (a : Str) (b : Str) (c : Str) (d : Str) : Str :=
+  str_join "" [a, b, c, d]
+
+def cat5 (a : Str) (b : Str) (c : Str) (d : Str) (e : Str) : Str :=
+  str_join "" [a, b, c, d, e]
+
+def is_digit (c : Str) : Bool :=
+  c == "0" || c == "1" || c == "2" || c == "3" || c == "4" || c == "5" || c == "6" || c == "7" || c == "8" || c == "9"
+
+def is_pos_int_str (s : Str) : Bool :=
+  let cs := str_split s ""
+  if cs.len == 0 then
+    false
+  else if cs[0] == "0" || !is_digit cs[0] then
+    false
+  else
+    let mut ok := true
+    for i in 1 .. cs.len do
+      if !is_digit cs[i] then
+        ok := false
+      else ()
+    ok
+
+def parse_pos_int (s : Str) : Option Int :=
+  if !is_pos_int_str s then
+    None
+  else
+    match parse_int s
+    | Ok n => if n > 0 then Some n else None
+    | Err _ => None
+
+def add_mod_carry (a : Int) (b : Int) (m : Int) : (Int, Int) :=
+  if a >= m - b then
+    (1, a - (m - b))
+  else
+    (0, a + b)
+
+def mul10_divmod (r : Int) (lim : Int) : (Int, Int) :=
+  let (c2, r2) := add_mod_carry r r lim
+  let (c4, r4) := add_mod_carry r2 r2 lim
+  let (c8, r8) := add_mod_carry r4 r4 lim
+  let (c10, r10) := add_mod_carry r8 r2 lim
+  (c2 * 5 + c4 * 2 + c8 + c10, r10)
+
+def format_pct (got : Int) (lim : Int) : Str :=
+  let mut q := got / lim
+  let r0 := got % lim
+  let (d0_raw, r1) := mul10_divmod r0 lim
+  let (d1_raw, r2) := mul10_divmod r1 lim
+  let (d2_raw, r3) := mul10_divmod r2 lim
+  let (d3_raw, r4) := mul10_divmod r3 lim
+  let mut d0 := d0_raw
+  let mut d1 := d1_raw
+  let mut d2 := d2_raw
+  let mut d3 := d3_raw
+  let mut carry := if r4 >= lim - r4 then 1 else 0
+  let s3 := d3 + carry
+  d3 := s3 % 10
+  carry := s3 / 10
+  let s2 := d2 + carry
+  d2 := s2 % 10
+  carry := s2 / 10
+  let s1 := d1 + carry
+  d1 := s1 % 10
+  carry := s1 / 10
+  let s0 := d0 + carry
+  d0 := s0 % 10
+  carry := s0 / 10
+  q := q + carry
+  let whole_str :=
+    if q == 0 then
+      int_to_str (d0 * 10 + d1)
+    else
+      cat3 (int_to_str q) (int_to_str d0) (int_to_str d1)
+  let frac_str := cat2 (int_to_str d2) (int_to_str d3)
+  cat3 whole_str "." frac_str
+
+def ascii_ord (c : Str) : Nat :=
+  if c == "\t" then
+    9
+  else
+    let tbl := " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    let cs := str_split tbl ""
+    let mut found : Nat := 127
+    for i in 0 .. cs.len do
+      if found == 127 && cs[i] == c then
+        found := 32 + i
+      else ()
+    found
+
+def str_lt (a : Str) (b : Str) : Bool :=
+  let ca := str_split a ""
+  let cb := str_split b ""
+  let lim := if ca.len < cb.len then ca.len else cb.len
+  let mut i : Nat := 0
+  let mut decided := false
+  let mut res := false
+  while i < lim && !decided do
+    if ca[i] != cb[i] then
+      res := ascii_ord ca[i] < ascii_ord cb[i]
+      decided := true
+    else
+      i := i + 1
+  if decided then res else ca.len < cb.len
+
+def sort_lines (xs : Vec Str ?) (n : Nat) : Vec Str ? :=
+  let mut out := fill n ""
+  for i in 0 .. n do
+    out[i] := xs[i]
+  let mut i : Nat := 1
+  while i < n do
+    let key := out[i]
+    let mut j : Nat := i
+    let mut shifting := true
+    while shifting do
+      if j == 0 then
+        shifting := false
+      else if str_lt key out[j - 1] then
+        out[j] := out[j - 1]
+        j := j - 1
+      else
+        shifting := false
+    out[j] := key
+    i := i + 1
+  out
+
+def vec_contains (xs : Vec Str ?) (n : Nat) (target : Str) : Bool :=
+  let mut found := false
+  for i in 0 .. n do
+    if xs[i] == target then
+      found := true
+    else ()
+  found
+
+def vec_find (xs : Vec Str ?) (n : Nat) (target : Str) : Nat :=
+  let mut idx : Nat := n
+  for i in 0 .. n do
+    if idx == n && xs[i] == target then
+      idx := i
+    else ()
+  idx
+
+def check_caps_collect (measured_path : Str) (limits_path : Str) : Result (Int, Vec Str ?, Nat) IoError :=
+  let m_text := (read_file measured_path)?
+  let l_text := (read_file limits_path)?
+  let m_lines := str_lines m_text
+  let l_lines := str_lines l_text
+  let max_m := m_lines.len + 1
+  let max_l := l_lines.len + 1
+  let max_out := m_lines.len + l_lines.len + 4
+
+  let mut got_keys := fill max_m ""
+  let mut got_vals := fill max_m 0
+  let mut got_n : Nat := 0
+  let mut machines := fill max_m ""
+  let mut mach_n : Nat := 0
+
+  let mut lim_seen := fill max_l ""
+  let mut lim_seen_n : Nat := 0
+  let mut lim_keys := fill max_l ""
+  let mut lim_vals := fill max_l 0
+  let mut lim_n : Nat := 0
+
+  let mut out_lines := fill max_out ""
+  let mut out_n : Nat := 0
+  let mut bad := false
+
+  for i in 0 .. m_lines.len do
+    let line := m_lines[i]
+    if line == "" || str_starts_with line "#" then
+      ()
+    else
+      let parts := str_split line "\t"
+      if parts.len != 3 || str_trim parts[0] == "" || str_trim parts[1] == "" then
+        out_lines[out_n] := cat4 "not a row of " measured_path ": " line
+        out_n := out_n + 1
+        bad := true
+      else
+        match parse_pos_int parts[2]
+        | None =>
+          out_lines[out_n] := cat4 "not a row of " measured_path ": " line
+          out_n := out_n + 1
+          bad := true
+        | Some v =>
+          let key := cat3 parts[0] "\t" parts[1]
+          if vec_contains got_keys got_n key then
+            out_lines[out_n] := cat5 "twice in " measured_path ": " parts[0] " "
+            out_lines[out_n] := cat2 out_lines[out_n] parts[1]
+            out_n := out_n + 1
+            bad := true
+          else
+            got_keys[got_n] := key
+            got_vals[got_n] := v
+            got_n := got_n + 1
+            if !vec_contains machines mach_n parts[0] then
+              machines[mach_n] := parts[0]
+              mach_n := mach_n + 1
+            else ()
+
+  for i in 0 .. l_lines.len do
+    let line := l_lines[i]
+    if line == "" || str_starts_with line "#" then
+      ()
+    else
+      let parts := str_split line "\t"
+      if parts.len != 3 || str_trim parts[0] == "" || str_trim parts[1] == "" then
+        out_lines[out_n] := cat4 "not a row of " limits_path ": " line
+        out_n := out_n + 1
+        bad := true
+      else
+        match parse_pos_int parts[2]
+        | None =>
+          out_lines[out_n] := cat4 "not a row of " limits_path ": " line
+          out_n := out_n + 1
+          bad := true
+        | Some v =>
+          let key := cat3 parts[0] "\t" parts[1]
+          if vec_contains lim_seen lim_seen_n key then
+            out_lines[out_n] := cat5 "twice in " limits_path ": " parts[0] " "
+            out_lines[out_n] := cat2 out_lines[out_n] parts[1]
+            out_n := out_n + 1
+            bad := true
+          else
+            lim_seen[lim_seen_n] := key
+            lim_seen_n := lim_seen_n + 1
+            if vec_contains machines mach_n parts[0] then
+              lim_keys[lim_n] := key
+              lim_vals[lim_n] := v
+              lim_n := lim_n + 1
+            else ()
+
+  if got_n == 0 then
+    out_lines[out_n] := "nothing was measured"
+    out_n := out_n + 1
+    bad := true
+  else ()
+
+  for i in 0 .. got_n do
+    let key := got_keys[i]
+    let name := str_replace key "\t" " "
+    let li := vec_find lim_keys lim_n key
+    if li >= lim_n then
+      out_lines[out_n] := cat2 name ": has no limit"
+      out_n := out_n + 1
+      bad := true
+    else
+      let gv := got_vals[i]
+      let lv := lim_vals[li]
+      let over := gv > lv
+      let pct := format_pct gv lv
+      let suffix := if over then ": OVER" else ""
+      let part1 := cat5 name ": " (int_to_str gv) ", " pct
+      let part2 := cat3 "% of its limit " (int_to_str lv) suffix
+      out_lines[out_n] := cat2 part1 part2
+      out_n := out_n + 1
+      if over then
+        bad := true
+      else ()
+
+  for i in 0 .. lim_n do
+    let key := lim_keys[i]
+    if !vec_contains got_keys got_n key then
+      let name := str_replace key "\t" " "
+      out_lines[out_n] := cat2 name ": was not measured"
+      out_n := out_n + 1
+      bad := true
+    else ()
+
+  let sorted := sort_lines out_lines out_n
+  let rc := if bad then 1 else 0
+  Ok (rc, sorted, out_n)
+
+def check_caps_run (measured_path : Str) (limits_path : Str) : Result Int IoError :=
+  let (rc, lines, n) := (check_caps_collect measured_path limits_path)?
+  for i in 0 .. n do
+    let _ := (print lines[i])?
+  Ok rc
+
+def expect_case_custom (dir : Str) (limits_body : Str) (want_rc : Int) (want_text : Str) (rows : Str) : Result Bool IoError :=
+  let rows_path := path_join dir "rows"
+  let lim_path := path_join dir "limits"
+  let _ := (write_file lim_path limits_body)?
+  let _ := (write_file rows_path rows)?
+  let (rc, lines, n) := (check_caps_collect rows_path lim_path)?
+  let mut buf := fill n ""
+  for i in 0 .. n do
+    buf[i] := lines[i]
+  let joined := str_join "\n" buf
+  if rc != want_rc || !str_contains joined want_text then
+    let _ := (eprint (cat5 "check-caps self-test: wanted " (int_to_str want_rc) " and `" want_text "`, got "))?
+    let _ := (eprint (cat3 (int_to_str rc) " and: " joined))?
+    Ok false
+  else
+    Ok true
+
+def self_test_body (dir : Str) : Result Int IoError :=
+  let base_lim := "# limits\nm\ta\t100\nm\tb\t50\nother\ta\t1\n"
+  let mut ok := (expect_case_custom dir base_lim 0 "m a: 100, 100.00% of its limit 100" "m\ta\t100\nm\tb\t9\n")?
+  if ok then
+    ok := (expect_case_custom dir base_lim 1 "m a: 101, 101.00% of its limit 100: OVER" "m\ta\t101\nm\tb\t9\n")?
+  else ()
+  if ok then
+    ok := (expect_case_custom dir base_lim 1 "m b: was not measured" "m\ta\t1\n")?
+  else ()
+  if ok then
+    ok := (expect_case_custom dir base_lim 1 "m c: has no limit" "m\ta\t1\nm\tb\t1\nm\tc\t1\n")?
+  else ()
+  if ok then
+    ok := (expect_case_custom dir base_lim 1 "nothing was measured" "")?
+  else ()
+  if ok then
+    ok := (expect_case_custom dir base_lim 1 "twice in" "m\ta\t1\nm\ta\t1\nm\tb\t1\n")?
+  else ()
+  if ok then
+    ok := (expect_case_custom dir base_lim 1 "not a row" "m\ta\t\nm\tb\t1\n")?
+  else ()
+  if ok then
+    ok := (expect_case_custom dir base_lim 1 "has no limit" "new\ta\t1\n")?
+  else ()
+  -- Reject empty machine/metric columns, zero, negative, leading-zero, and overflowing values.
+  if ok then
+    ok := (expect_case_custom dir base_lim 1 "not a row" "\t\t10\nm\ta\t1\nm\tb\t1\n")?
+  else ()
+  if ok then
+    ok := (expect_case_custom dir base_lim 1 "not a row" "m\ta\t0\nm\tb\t1\n")?
+  else ()
+  if ok then
+    ok := (expect_case_custom dir base_lim 1 "not a row" "m\ta\t-5\nm\tb\t1\n")?
+  else ()
+  if ok then
+    ok := (expect_case_custom dir base_lim 1 "not a row" "m\ta\t01\nm\tb\t1\n")?
+  else ()
+  if ok then
+    ok := (expect_case_custom dir base_lim 1 "not a row" "m\ta\t99999999999999999999999\nm\tb\t1\n")?
+  else ()
+  -- Reject duplicate, malformed, and overflowing rows in limits (no division by zero).
+  if ok then
+    ok := (expect_case_custom dir "m\ta\t100\nm\ta\t100\n" 1 "twice in" "m\ta\t1\n")?
+  else ()
+  if ok then
+    ok := (expect_case_custom dir "m\ta\tbad\n" 1 "not a row" "m\ta\t1\n")?
+  else ()
+  if ok then
+    ok := (expect_case_custom dir "m\ta\t99999999999999999999999\n" 1 "not a row" "m\ta\t1\n")?
+  else ()
+  -- Fractional rounding, zero-padding (<10 hundredths), and overflow-free 64-bit formatting.
+  let frac_lim := "m\ta\t3\nm\tb\t3\nm\tc\t10000\nm\td\t9000000000000000000\n"
+  let frac_rows := "m\ta\t1\nm\tb\t2\nm\tc\t105\nm\td\t9000000000000000000\n"
+  if ok then
+    ok := (expect_case_custom dir frac_lim 0 "m a: 1, 33.33% of its limit 3" frac_rows)?
+  else ()
+  if ok then
+    ok := (expect_case_custom dir frac_lim 0 "m b: 2, 66.67% of its limit 3" frac_rows)?
+  else ()
+  if ok then
+    ok := (expect_case_custom dir frac_lim 0 "m c: 105, 1.05% of its limit 10000" frac_rows)?
+  else ()
+  if ok then
+    ok := (expect_case_custom dir frac_lim 0 "m d: 9000000000000000000, 100.00% of its limit 9000000000000000000" frac_rows)?
+  else ()
+  if ok then
+    let _ := (print "check-caps: self-test passed")?
+    Ok 0
+  else
+    Ok 1
+
+def self_test (u : ()) : Result Int IoError :=
+  let dir := (mktemp_dir "check-caps-st")?
+  let res := self_test_body dir
+  let _ := remove_temp_dir dir
+  res
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  if argv.len == 1 && argv[0] == "--self-test" then
+    self_test ()
+  else if argv.len == 2 then
+    if argv[0] == "" || argv[1] == "" then
+      let _ := (eprint "usage: scripts/check-caps.ruchy MEASURED.tsv LIMITS.tsv")?
+      Ok 2
+    else
+      check_caps_run argv[0] argv[1]
+  else
+    let _ := (eprint "usage: scripts/check-caps.ruchy MEASURED.tsv LIMITS.tsv")?
+    Ok 2
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit code
+  | Err _ =>
+    let _ := eprint "check-caps: unexpected I/O error"
+    exit 1

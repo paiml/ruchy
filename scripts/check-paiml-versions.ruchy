@@ -1,0 +1,441 @@
+-- PAIML 0.8X+ Version-Equality Gate (with --self-test and anti-vacuity).
+-- Pure Ruchy counterpart to scripts/check-paiml-versions.sh.
+--
+--   ruchy run scripts/check-paiml-versions.ruchy -- [Cargo.toml]
+--   ruchy run scripts/check-paiml-versions.ruchy -- --strict-cli [Cargo.toml]
+--   ruchy run scripts/check-paiml-versions.ruchy -- --self-test
+
+def cat2 (a : Str) (b : Str) : Str :=
+  str_join "" [a, b]
+
+def cat3 (a : Str) (b : Str) (c : Str) : Str :=
+  str_join "" [a, b, c]
+
+def cat4 (a : Str) (b : Str) (c : Str) (d : Str) : Str :=
+  str_join "" [a, b, c, d]
+
+def cat5 (a : Str) (b : Str) (c : Str) (d : Str) (e : Str) : Str :=
+  str_join "" [a, b, c, d, e]
+
+def is_digit (c : Str) : Bool :=
+  c == "0" || c == "1" || c == "2" || c == "3" || c == "4" || c == "5" || c == "6" || c == "7" || c == "8" || c == "9"
+
+def is_semver_num (s : Str) : Bool :=
+  let cs := str_split s ""
+  if cs.len == 0 then
+    false
+  else if cs.len > 1 && cs[0] == "0" then
+    false
+  else
+    let mut ok := true
+    for i in 0 .. cs.len do
+      if !is_digit cs[i] then
+        ok := false
+      else ()
+    ok
+
+def is_file_bool (p : Str) : Result Bool IoError :=
+  match is_file p
+  | Ok b => Ok b
+  | Err _ => Ok false
+
+def strip_toml_comment (line : Str) : Str :=
+  let cs := str_split line ""
+  let mut in_dq := false
+  let mut escaped := false
+  let mut stop : Nat := cs.len
+  let mut i : Nat := 0
+  while i < cs.len && stop == cs.len do
+    let ch := cs[i]
+    if in_dq then
+      if escaped then
+        escaped := false
+      else if ch == "\\" then
+        escaped := true
+      else if ch == "\"" then
+        in_dq := false
+      else ()
+    else if ch == "\"" then
+      in_dq := true
+    else if ch == "#" then
+      stop := i
+    else ()
+    i := i + 1
+  str_trim (str_slice line 0 stop)
+
+def table_header_inner (clean : Str) : Str :=
+  let cs := str_split clean ""
+  if cs.len >= 2 && str_starts_with clean "[" && str_ends_with clean "]" then
+    str_trim (str_slice clean 1 (cs.len - 1))
+  else
+    ""
+
+def is_dev_table_header (inner : Str) : Bool :=
+  inner == "dev-dependencies"
+    || str_starts_with inner "dev-dependencies."
+    || (str_starts_with inner "target."
+        && (str_ends_with inner ".dev-dependencies" || str_contains inner ".dev-dependencies."))
+
+def leaf_crate_index (clean : Str) : Int :=
+  if str_starts_with clean "[" || !str_contains clean "=" then
+    -1
+  else
+    let parts := str_split clean "="
+    let lhs := str_trim parts[0]
+    if lhs == "aprender-fft" then 0
+    else if lhs == "aprender-rand" then 1
+    else if lhs == "aprender-solve" then 2
+    else if lhs == "aprender-sparse" then 3
+    else if lhs == "aprender-tensor" then 4
+    else -1
+
+def strip_single_leading_eq (s : Str) : Str :=
+  if str_starts_with s "=" then
+    let cs := str_split s ""
+    str_slice s 1 cs.len
+  else
+    s
+
+def first_quoted_str (s : Str) : Str :=
+  let parts := str_split s "\""
+  if parts.len < 3 then
+    ""
+  else
+    parts[1]
+
+def rhs_after_first_eq (clean : Str) : Str :=
+  let cs := str_split clean ""
+  let mut eq_idx : Nat := cs.len
+  let mut i : Nat := 0
+  while i < cs.len && eq_idx == cs.len do
+    if cs[i] == "=" then
+      eq_idx := i
+    else ()
+    i := i + 1
+  if eq_idx < cs.len then
+    str_trim (str_slice clean (eq_idx + 1) cs.len)
+  else
+    ""
+
+def extract_quoted_version (clean : Str) : Str :=
+  let rhs := rhs_after_first_eq clean
+  let raw :=
+    if str_contains rhs "{" then
+      let vparts := str_split rhs "version"
+      let mut found := ""
+      let mut k : Nat := 1
+      while k < vparts.len && found == "" do
+        let seg := str_trim vparts[k]
+        if str_starts_with seg "=" then
+          found := first_quoted_str seg
+        else ()
+        k := k + 1
+      found
+    else
+      first_quoted_str rhs
+  strip_single_leading_eq raw
+
+def is_built_aprender_line (clean : Str) : Bool :=
+  if str_starts_with clean "[" && str_ends_with clean "]" then
+    let inner := table_header_inner clean
+    str_contains inner "dependencies.aprender-"
+  else
+    str_starts_with clean "aprender-"
+
+def meets_floor (ver : Str) : Bool :=
+  let segs := str_split ver "."
+  if segs.len != 3 then
+    false
+  else if !is_semver_num segs[0] || !is_semver_num segs[1] || !is_semver_num segs[2] then
+    false
+  else
+    match parse_int segs[0]
+    | Err _ => false
+    | Ok maj =>
+      match parse_int segs[1]
+      | Err _ => false
+      | Ok min =>
+        match parse_int segs[2]
+        | Err _ => false
+        | Ok pat =>
+          if maj < 0 || min < 0 || pat < 0 then
+            false
+          else
+            maj >= 1 || (maj == 0 && min >= 80)
+
+def extract_pv_version (out : Str) : Str :=
+  let lines := str_lines out
+  if lines.len == 0 then
+    ""
+  else
+    let line := str_trim lines[0]
+    let cs := str_split line ""
+    let mut tok_idx : Nat := 0
+    let mut in_tok := false
+    let mut start : Nat := 0
+    let mut second := ""
+    let mut i : Nat := 0
+    while i < cs.len && second == "" do
+      let ch := cs[i]
+      let is_ws := ch == " " || ch == "\t"
+      if !is_ws && !in_tok then
+        in_tok := true
+        start := i
+      else if is_ws && in_tok then
+        tok_idx := tok_idx + 1
+        if tok_idx == 2 then
+          second := str_slice line start i
+        else ()
+        in_tok := false
+      else ()
+      i := i + 1
+    if second == "" && in_tok && tok_idx == 1 then
+      str_slice line start cs.len
+    else
+      second
+
+def check_cargo_toml (cargo_file : Str) (strict_cli : Bool) (quiet : Bool) : Result Int IoError :=
+  let exists := (is_file_bool cargo_file)?
+  if !exists then
+    if !quiet then
+      let _ := (eprint (cat2 "FAIL: missing Cargo.toml at " cargo_file))?
+      Ok 1
+    else
+      Ok 1
+  else
+    let text := (read_file cargo_file)?
+    let lines := str_lines text
+    let mut crate_counts := fill 5 0
+    let mut v_count : Nat := 0
+    let mut unique := fill (lines.len + 1) ""
+    let mut u_count : Nat := 0
+    let mut in_dev := false
+    let mut built_line := ""
+
+    for i in 0 .. lines.len do
+      let clean := strip_toml_comment lines[i]
+      if clean == "" then
+        ()
+      else
+        if str_starts_with clean "[" && str_ends_with clean "]" then
+          let inner := table_header_inner clean
+          in_dev := is_dev_table_header inner
+        else ()
+        if !in_dev && built_line == "" && is_built_aprender_line clean then
+          built_line := clean
+        else ()
+        let idx := leaf_crate_index clean
+        if idx >= 0 then
+          let uidx : Nat := if idx == 0 then 0 else if idx == 1 then 1 else if idx == 2 then 2 else if idx == 3 then 3 else 4
+          crate_counts[uidx] := crate_counts[uidx] + 1
+          let ver := extract_quoted_version clean
+          v_count := v_count + 1
+          let mut seen := false
+          for j in 0 .. u_count do
+            if unique[j] == ver then
+              seen := true
+            else ()
+          if !seen then
+            unique[u_count] := ver
+            u_count := u_count + 1
+          else ()
+        else ()
+
+    let mut has_dup := false
+    let mut distinct_ok := true
+    for k in 0 .. 5 do
+      if crate_counts[k] > 1 then
+        has_dup := true
+      else ()
+      if crate_counts[k] != 1 then
+        distinct_ok := false
+      else ()
+
+    if v_count == 0 then
+      if !quiet then
+        let _ := (eprint (cat2 "FAIL: vacuity check — zero aprender-* crates found in " cargo_file))?
+        Ok 1
+      else
+        Ok 1
+    else if has_dup then
+      if !quiet then
+        let _ := (eprint (cat2 "FAIL: duplicate aprender-* leaf crate entry in " cargo_file))?
+        Ok 1
+      else
+        Ok 1
+    else if v_count != 5 || !distinct_ok then
+      if !quiet then
+        let _ := (eprint (cat4 "FAIL: expected 5 aprender-* leaf crates in " cargo_file ", found " (nat_to_str v_count)))?
+        Ok 1
+      else
+        Ok 1
+    else if u_count != 1 then
+      if !quiet then
+        let mut u_buf := fill u_count ""
+        for j in 0 .. u_count do
+          u_buf[j] := unique[j]
+        let joined := str_join ", " u_buf
+        let _ := (eprint (cat4 "FAIL: mismatched aprender-* versions in " cargo_file ": " joined))?
+        Ok 1
+      else
+        Ok 1
+    else if built_line != "" then
+      if !quiet then
+        let _ := (eprint (cat2 "FAIL: aprender-* crates are for the tests of ruchy ([dev-dependencies]), not for its build: " built_line))?
+        Ok 1
+      else
+        Ok 1
+    else
+      let pinned := unique[0]
+      if !meets_floor pinned then
+        if !quiet then
+          let _ := (eprint (cat3 "FAIL: aprender-* version " pinned " is below 0.8X+ floor"))?
+          Ok 1
+        else
+          Ok 1
+      else if strict_cli then
+        match exec "pv" ["--version"]
+        | Err _ =>
+          if !quiet then
+            let _ := (eprint "FAIL: --strict-cli requires pv on PATH")?
+            Ok 1
+          else
+            Ok 1
+        | Ok (rc, out, _) =>
+          if rc != 0 then
+            if !quiet then
+              let _ := (eprint "FAIL: --strict-cli requires pv on PATH")?
+              Ok 1
+            else
+              Ok 1
+          else
+            let pv_ver := extract_pv_version out
+            if pv_ver != pinned then
+              if !quiet then
+                let _ := (eprint (cat5 "FAIL: pv version (" pv_ver ") != Cargo.toml aprender-* pin (" pinned ")"))?
+                Ok 1
+              else
+                Ok 1
+            else
+              if !quiet then
+                let _ := (print (cat3 "OK: 5 aprender-* leaf crates pinned equally at " pinned " (0.8X+)"))?
+                Ok 0
+              else
+                Ok 0
+      else
+        if !quiet then
+          let _ := (print (cat3 "OK: 5 aprender-* leaf crates pinned equally at " pinned " (0.8X+)"))?
+          Ok 0
+        else
+          Ok 0
+
+def expect_toml_rc (tmp : Str) (name : Str) (body : Str) (want_ok : Bool) (label : Str) : Result Bool IoError :=
+  let p := path_join tmp name
+  let _ := (write_file p body)?
+  let rc := (check_cargo_toml p false true)?
+  let passed := if want_ok then rc == 0 else rc != 0
+  if !passed then
+    let _ := (eprint (cat2 "SELF-TEST FAIL: " label))?
+    Ok false
+  else
+    Ok true
+
+def self_test_body (tmp : Str) : Result Int IoError :=
+  let good_body := "[dev-dependencies]\naprender-fft = \"=0.81.0\"\naprender-rand = \"=0.81.0\"\naprender-solve = \"=0.81.0\"\naprender-sparse = \"=0.81.0\"\naprender-tensor = \"=0.81.0\"\n"
+  let mut ok := (expect_toml_rc tmp "empty.toml" "" false "empty Cargo.toml was accepted")?
+  if ok then
+    ok := (expect_toml_rc tmp "mismatch.toml" "[dev-dependencies]\naprender-fft = \"=0.81.0\"\naprender-rand = \"=0.81.0\"\naprender-solve = \"=0.80.0\"\naprender-sparse = \"=0.81.0\"\naprender-tensor = \"=0.81.0\"\n" false "mismatched aprender versions were accepted")?
+  else ()
+  if ok then
+    ok := (expect_toml_rc tmp "stale.toml" "[dev-dependencies]\naprender-fft = \"=0.77.0\"\naprender-rand = \"=0.77.0\"\naprender-solve = \"=0.77.0\"\naprender-sparse = \"=0.77.0\"\naprender-tensor = \"=0.77.0\"\n" false "stale 0.77.0 version was accepted")?
+  else ()
+  if ok then
+    ok := (expect_toml_rc tmp "good.toml" good_body true "valid Cargo.toml was rejected")?
+  else ()
+  if ok then
+    ok := (expect_toml_rc tmp "built.toml" (str_replace good_body "[dev-dependencies]" "[dependencies]") false "aprender crates in [dependencies] were accepted")?
+  else ()
+  -- Duplicate crate entry (5x same crate) and missing crate (4 crates) must fail.
+  if ok then
+    ok := (expect_toml_rc tmp "dup.toml" "[dev-dependencies]\naprender-fft = \"=0.81.0\"\naprender-fft = \"=0.81.0\"\naprender-fft = \"=0.81.0\"\naprender-fft = \"=0.81.0\"\naprender-fft = \"=0.81.0\"\n" false "duplicate aprender-fft entries were accepted")?
+  else ()
+  if ok then
+    ok := (expect_toml_rc tmp "four.toml" "[dev-dependencies]\naprender-fft = \"=0.81.0\"\naprender-rand = \"=0.81.0\"\naprender-solve = \"=0.81.0\"\naprender-sparse = \"=0.81.0\"\n" false "4 aprender crates were accepted")?
+  else ()
+  -- [dependencies] guard bypasses: subtable, comment, indentation, metadata table.
+  if ok then
+    ok := (expect_toml_rc tmp "subtbl.toml" (cat2 "[dependencies.aprender-fft]\nversion = \"=0.81.0\"\n" good_body) false "[dependencies.aprender-fft] was accepted")?
+  else ()
+  if ok then
+    ok := (expect_toml_rc tmp "comment_bypass.toml" (str_replace good_body "[dev-dependencies]" "[dependencies] # not dev-dependencies") false "[dependencies] # not dev-dependencies was accepted")?
+  else ()
+  if ok then
+    ok := (expect_toml_rc tmp "indent_bypass.toml" "[dev-dependencies]\n  [dependencies]\n  aprender-fft = \"=0.81.0\"\n[dev-dependencies]\naprender-rand = \"=0.81.0\"\naprender-solve = \"=0.81.0\"\naprender-sparse = \"=0.81.0\"\naprender-tensor = \"=0.81.0\"\n" false "indented [dependencies] was accepted")?
+  else ()
+  if ok then
+    ok := (expect_toml_rc tmp "meta_bypass.toml" (str_replace good_body "[dev-dependencies]" "[workspace.metadata.dev-dependencies]") false "[workspace.metadata.dev-dependencies] was accepted")?
+  else ()
+  -- Version floor edge cases: reject 0.8.0, garbage, double-equals; accept 0.100.0, 10.0.0, inline table.
+  if ok then
+    ok := (expect_toml_rc tmp "v080.toml" (str_replace good_body "0.81.0" "0.8.0") false "0.8.0 was accepted")?
+  else ()
+  if ok then
+    ok := (expect_toml_rc tmp "vgarbage.toml" (str_replace good_body "0.81.0" "1.garbage") false "1.garbage was accepted")?
+  else ()
+  if ok then
+    ok := (expect_toml_rc tmp "vjunk.toml" (str_replace good_body "0.81.0" "0.81.0junk") false "0.81.0junk was accepted")?
+  else ()
+  if ok then
+    ok := (expect_toml_rc tmp "veqeq.toml" (str_replace good_body "=0.81.0" "==0.81.0") false "==0.81.0 was accepted")?
+  else ()
+  if ok then
+    ok := (expect_toml_rc tmp "v0100.toml" (str_replace good_body "0.81.0" "0.100.0") true "0.100.0 was rejected")?
+  else ()
+  if ok then
+    ok := (expect_toml_rc tmp "v10.toml" (str_replace good_body "0.81.0" "10.0.0") true "10.0.0 was rejected")?
+  else ()
+  if ok then
+    ok := (expect_toml_rc tmp "inline.toml" "[dev-dependencies]\naprender-fft = { package = \"aprender-fft\", version = \"=0.81.0\" }\naprender-rand = \"=0.81.0\"\naprender-solve = \"=0.81.0\"\naprender-sparse = \"=0.81.0\"\naprender-tensor = \"=0.81.0\"\n" true "inline table with package+version was rejected")?
+  else ()
+  if ok && extract_pv_version "pv   0.83.2\n" != "0.83.2" then
+    let _ := (eprint "SELF-TEST FAIL: extract_pv_version failed on multi-space output")?
+    ok := false
+  else ()
+  if ok then
+    let _ := (print "SELF-TEST OK: all assertions passed")?
+    Ok 0
+  else
+    Ok 1
+
+def self_test (u : ()) : Result Int IoError :=
+  let tmp := (mktemp_dir "check-paiml-st")?
+  let res := self_test_body tmp
+  let _ := remove_temp_dir tmp
+  res
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  if argv.len == 0 then
+    check_cargo_toml "Cargo.toml" false false
+  else if argv.len == 1 then
+    if argv[0] == "--self-test" then
+      self_test ()
+    else if argv[0] == "--strict-cli" then
+      check_cargo_toml "Cargo.toml" true false
+    else if str_starts_with argv[0] "-" then
+      let _ := (eprint "usage: scripts/check-paiml-versions.ruchy [--self-test|--strict-cli [Cargo.toml]|Cargo.toml]")?
+      Ok 2
+    else
+      check_cargo_toml argv[0] false false
+  else if argv.len == 2 && argv[0] == "--strict-cli" && !str_starts_with argv[1] "-" then
+    check_cargo_toml argv[1] true false
+  else
+    let _ := (eprint "usage: scripts/check-paiml-versions.ruchy [--self-test|--strict-cli [Cargo.toml]|Cargo.toml]")?
+    Ok 2
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit code
+  | Err _ =>
+    let _ := eprint "FAIL: unexpected I/O error in check-paiml-versions"
+    exit 1
