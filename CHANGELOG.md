@@ -1,5 +1,15 @@
 # Changelog
 
+## [5.24.0] - 2027-01-02
+
+- **Extended process execution, stdin, and TTY secret input (#873):** added `exec_with` (explicit working directory, scrubbed public environment overrides, and deadlock-free stdin piping), `read_stdin` (16 MiB bounded capture), and `read_tty_secret` (Unix `/dev/tty` fail-closed no-echo input returning compile-time tainted `Secret Str`) with full interpreter and compiled-Rust parity.
+- **Pure formatting, lexical path, and glob built-ins (#874):** added 7 `Effects::PURE` (`secret_safe = false`) built-ins (`int_to_str`, `nat_to_str`, `path_join`, `path_dirname`, `path_basename`, `path_ext`, and deterministic ReDoS-free `str_match_glob`) with interpreter and compiled-Rust parity.
+- **Guarded filesystem metadata & traversal built-ins (#875):** added 7 `Effects::IO` (`secret_safe = false`) built-ins (`file_size`, `is_symlink`, `is_executable`, `chmod_mode`, `copy_file`, `rename_file`, `walk_dir`) and table-driven primitive dispatch to preserve `build-ruchy` instruction budgets.
+- **Shared automation scripts & setup action (#876):** added canonical pure-Ruchy helper scripts under `scripts/fleet/` and the `.github/actions/setup-ruchy5` action with safe archive extraction and SHA-256 verification.
+- **Time and SHA-256 built-ins (#877):** added `now_epoch_ms`, `now_utc_iso`, `now_monotonic_ms`, `sleep_ms`, `sha256_str`, and streaming `sha256_file` (with regular-file/`O_NONBLOCK`/`EINTR` hardening and NIST vector tests).
+- **Explicit secret environment forwarding (#882):** added `exec_with_secrets` for explicit `Secret Str` environment forwarding to child processes without relaxing generic `exec` secret scrubbing.
+- **Repository script dogfooding (#871–#891):** pre-staged 14/14 non-fetch repository `.sh` scripts in pure Ruchy with `--self-test` gates and ratcheted `scripts/sh-count-ratchet.json` from `28` down to `16`.
+
 ## [5.23.0] - 2027-01-01
 
 - **Shebang support & stderr output (#863):** line-1 byte-0 `#!` shebang skipping in `src/lex.rs` (preserving 1-based line numbers and rejecting indented or line-2+ `#!`) and `eprint : Str -> Result Nat IoError` (`Effects::IO`, `secret_safe = false`) with full interpreter and compiled-Rust parity.

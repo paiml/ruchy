@@ -11,7 +11,7 @@
 
 </div>
 
-Ruchy 5.0 is a terse, provable scripting language and native compiler (`v5.23.0`) with `aprender 0.82.0` built in and **zero third-party crates** (`Cargo.lock == 6`). Write in **terse `.ruchy`, structured `.yaml`, or controlled English (`.en` / `.voice` text)** — all lower to one typed IR targeting a VM, x86-64/ARM64 JIT, Direct WASM, and Lean 4.37.1-verified Rust.
+Ruchy 5.0 is a terse, provable scripting language and native compiler (`v5.24.0`) with `aprender 0.82.0` built in and **zero third-party crates** (`Cargo.lock == 6`). Write in **terse `.ruchy`, structured `.yaml`, or controlled English (`.en` / `.voice` text)** — all lower to one typed IR targeting a VM, x86-64/ARM64 JIT, Direct WASM, and Lean 4.37.1-verified Rust.
 
 > **Breaking change from 4.x and `5.0.0-beta.*`:** Ruchy `5.0` is a rewrite specified in [`docs/specifications/ruchy-5.0-diet.md`](docs/specifications/ruchy-5.0-diet.md). Cargo matches `^5.0.0-beta.3` to `5.0.0`, so legacy users must pin `=5.0.0-beta.3` or `4.2.1`.
 
