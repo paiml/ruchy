@@ -1152,7 +1152,8 @@ impl Vm<'_> {
             | Prim::ExecOk
             | Prim::Pipe
             | Prim::ExecTimeout
-            | Prim::ExecWith => {
+            | Prim::ExecWith
+            | Prim::ExecWithSecrets => {
                 let value = crate::io::call(prim, &args, self.cli_args, self.out)
                     .ok_or_else(|| bad("a built-in that is not `io`, run as one that is"))??;
                 Ok(Next::Value(value))

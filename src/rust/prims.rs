@@ -384,13 +384,7 @@ impl<'m> Emit<'m> {
             "chmod_mode" => self.io(&format!("{{ let p = {}; let m = {}; fs_chmod_mode(&p, m) }}", arg(0)?, arg(1)?), ret)?,
             "pipe" => self.io(&format!("{{ let p1 = {}; let a1 = {}; let p2 = {}; let a2 = {}; proc_pipe(&p1, &a1, &p2, &a2) }}", arg(0)?, arg(1)?, arg(2)?, arg(3)?), ret)?,
             "exec_timeout" => self.io(&format!("{{ let ms = {}; let prog = {}; let args = {}; proc_exec_timeout(ms, &prog, &args) }}", arg(0)?, arg(1)?, arg(2)?), ret)?,
-            "exec_with" => self.io(
-                &format!(
-                    "{{ let prog = {}; let args = {}; let cwd = {}; let env_raw = {}; let env_pairs: Vec<(Rc<str>, Rc<str>)> = env_raw.iter().map(|p| (p.0.clone(), p.1.clone())).collect(); let stdin_data = {}; proc_exec_with(&prog, &args, &cwd, &env_pairs, &stdin_data) }}",
-                    arg(0)?, arg(1)?, arg(2)?, arg(3)?, arg(4)?
-                ),
-                ret,
-            )?,
+            "exec_with" | "exec_with_secrets" => self.emit_exec_with(name, args, tys.len(), ret)?,
             "str_replace" => format!("{{ let s = {}; let from = {}; let to = {}; ruchy_str_replace(&s, &from, &to) }}", arg(0)?, arg(1)?, arg(2)?),
             "str_slice" => format!("{{ let s = {}; let start = {}; let end = {}; ruchy_str_slice(&s, start, end) }}", arg(0)?, arg(1)?, arg(2)?),
             "trsm" => {
@@ -414,6 +408,35 @@ impl<'m> Emit<'m> {
             "threefry_f64" => format!("threefry4x64_20_f64(&{}, &{})?", arg(0)?, arg(1)?),
             _ => return Err(format!("{NOT_YET} `{name}`")),
         })
+    }
+
+    fn emit_exec_with(&mut self, name: &str, args: &[String], arity: usize, ret: &Ty) -> R<String> {
+        let with_secrets = name == "exec_with_secrets";
+        let expected = if with_secrets { 6 } else { 5 };
+        if args.len() != arity || args.len() < expected {
+            return Err(format!("`{name}` is given too few values"));
+        }
+        let mut body = String::from("{ let prog = ");
+        body.push_str(&args[0]);
+        body.push_str("; let args = ");
+        body.push_str(&args[1]);
+        body.push_str("; let cwd = ");
+        body.push_str(&args[2]);
+        body.push_str("; let env_raw = ");
+        body.push_str(&args[3]);
+        body.push_str("; let env_pairs: Vec<(Rc<str>, Rc<str>)> = env_raw.iter().map(|p| (p.0.clone(), p.1.clone())).collect(); ");
+        if with_secrets {
+            body.push_str("let sec_raw = ");
+            body.push_str(&args[4]);
+            body.push_str("; let sec_pairs: Vec<(Rc<str>, Rc<str>)> = sec_raw.iter().map(|p| (p.0.clone(), p.1.clone())).collect(); let stdin_data = ");
+            body.push_str(&args[5]);
+            body.push_str("; proc_exec_with_secrets(&prog, &args, &cwd, &env_pairs, &sec_pairs, &stdin_data) }");
+        } else {
+            body.push_str("let stdin_data = ");
+            body.push_str(&args[4]);
+            body.push_str("; proc_exec_with(&prog, &args, &cwd, &env_pairs, &stdin_data) }");
+        }
+        self.io(&body, ret)
     }
 
     fn result_args<'a>(ret: &'a Ty, msg: &str) -> R<(&'a Ty, &'a Ty)> {

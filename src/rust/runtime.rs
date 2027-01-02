@@ -930,13 +930,29 @@ fn proc_exec_with(
     env_pairs: &[(Rc<str>, Rc<str>)],
     stdin_data: &str,
 ) -> Result<Result<(i64, Rc<str>, Rc<str>), u32>, Fault> {
+    proc_exec_with_secrets(prog, args, cwd, env_pairs, &[], stdin_data)
+}
+
+fn proc_exec_with_secrets(
+    prog: &str,
+    args: &[Rc<str>],
+    cwd: &str,
+    env_pairs: &[(Rc<str>, Rc<str>)],
+    secret_env_pairs: &[(Rc<str>, Rc<str>)],
+    stdin_data: &str,
+) -> Result<Result<(i64, Rc<str>, Rc<str>), u32>, Fault> {
     use std::io::ErrorKind;
     use std::process::{Command, Stdio};
     if prog.is_empty() || prog.contains('\0') || (!cwd.is_empty() && cwd.contains('\0')) {
         return Ok(Err(1));
     }
-    for (k, v) in env_pairs {
+    for (k, v) in env_pairs.iter().chain(secret_env_pairs.iter()) {
         if k.is_empty() || k.contains(['=', '\0']) || v.contains('\0') {
+            return Ok(Err(1));
+        }
+    }
+    for (k, _) in env_pairs {
+        if secret_env_pairs.iter().any(|(sk, _)| &**sk == &**k) {
             return Ok(Err(1));
         }
     }
@@ -947,6 +963,9 @@ fn proc_exec_with(
         cmd.current_dir(cwd);
     }
     for (k, v) in env_pairs {
+        cmd.env(&**k, &**v);
+    }
+    for (k, v) in secret_env_pairs {
         cmd.env(&**k, &**v);
     }
     let has_stdin = !stdin_data.is_empty();

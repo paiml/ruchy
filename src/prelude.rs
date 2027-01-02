@@ -4,10 +4,12 @@
 //!
 //! A built-in whose type has a bare type variable must treat values of
 //! that type as opaque: it may move and copy them, never inspect them.
-//! `secret` values pass through such functions. Two built-ins here take
+//! `secret` values pass through such functions. Three built-ins here take
 //! something out of `secret` (`RELEASES`): `secret.matches` gives, as a
-//! public `Bool`, whether a secret is a given public text, and
-//! `declassify authorization` sends one as the token of tool calls.
+//! public `Bool`, whether a secret is a given public text,
+//! `declassify authorization` sends one as the token of tool calls, and
+//! `exec_with_secrets` forwards explicit `(name, secret Str)` pairs into
+//! an authorized child process's environment.
 
 use crate::ast::TyExpr;
 use crate::check::{Names, Resolver};
@@ -524,6 +526,11 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
         "Str -> Vec Str ? -> Str -> Vec (Str, Str) ? -> Str -> Result (Int, Str, Str) IoError",
         false,
     ),
+    (
+        "exec_with_secrets",
+        "Str -> Vec Str ? -> Str -> Vec (Str, Str) ? -> Vec (Str, secret Str) ? -> Str -> Result (Int, Str, Str) IoError",
+        true,
+    ),
     ("json_get", "Str -> Str -> Result Str IoError", false),
     ("str_split", "Str -> Str -> Vec Str ?", false),
     ("str_lines", "Str -> Vec Str ?", false),
@@ -560,7 +567,15 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
 /// is a given text. `declassify.authorization` makes one bit public,
 /// whether the secret could be the value of a header; the secret
 /// itself goes to the server the program then calls.
-pub(crate) const RELEASES: [&str; 2] = ["secret.matches", "declassify.authorization"];
+/// `exec_with_secrets` forwards explicit `(name, secret Str)` pairs
+/// into an authorized child process's environment (after scrubbing
+/// inherited secret-named variables) and returns the child's exit
+/// status and stdout/stderr.
+pub(crate) const RELEASES: [&str; 3] = [
+    "secret.matches",
+    "declassify.authorization",
+    "exec_with_secrets",
+];
 
 /// The effects of a built-in. Every one not named here is `pure`.
 pub(crate) fn effects(name: &str) -> Effects {
@@ -574,7 +589,9 @@ pub(crate) fn effects(name: &str) -> Effects {
         | "now_monotonic_ms" | "sleep_ms" | "sha256_file" | "exit" | "print" | "eprint" => {
             Effects::IO
         }
-        "exec" | "exec_ok" | "pipe" | "exec_timeout" | "exec_with" => Effects::EXEC,
+        "exec" | "exec_ok" | "pipe" | "exec_timeout" | "exec_with" | "exec_with_secrets" => {
+            Effects::EXEC
+        }
         _ => Effects::PURE,
     }
 }
