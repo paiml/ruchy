@@ -314,7 +314,7 @@ def verify_and_copy_triples (tdir : Str) (out_triples : Str) (out_manifest : Str
     else
       if kept_unique == 0 then
         if !is_root_like_path out_triples then
-          let _ := exec "rm" ["-rf", "--", out_triples]
+          let _ := exec_with "rm" ["-rf", "--", out_triples] "" [] ""
           ()
         else ()
         let _ := remove_file out_manifest
@@ -365,7 +365,7 @@ def find_ruchy_bin (src_root : Str) : Result (Option Str) IoError :=
     if from_bin != "" then
       Ok (Some from_bin)
     else
-      let (wrc, wout, _) := (exec "sh" ["-c", "command -v ruchy 2>/dev/null"])?
+      let (wrc, wout, _) := (exec_with "sh" ["-c", "command -v ruchy 2>/dev/null"] "" [] "")?
       let wtrim := str_trim wout
       if wrc == 0 && wtrim != "" then
         Ok (Some wtrim)
@@ -499,8 +499,13 @@ def export_variants_dir (orig_dir : Str) (rel_dir : Str) (src_root : Str) (jsonl
     let _ := (eprint "export-hf-bundle: cannot find ruchy binary (set RUCHY)")?
     Ok None
   | Some rbin =>
-    let (erc, _, _) := (exec rbin ["run", path_join src_root "scripts/examples.ruchy", "--", orig_dir, every])?
+    let (erc, _, eerr) := (exec_with rbin ["run", path_join src_root "scripts/examples.ruchy", "--", orig_dir, every] "" [] "")?
     if erc != 0 then
+      let et := str_trim eerr
+      let _ := if et != "" then
+        let _ := (eprint et)?
+        ()
+      else ()
       let _ := (eprint (cat2 "export-hf-bundle: cannot write the variants of " rel_dir))?
       Ok None
     else
@@ -513,7 +518,7 @@ def export_bundle (dest : Str) (lm_path : Str) (pol_path : Str) (tdir : Str) (sr
   else
     let ds_dir := path_join dest "dataset"
     let mod_dir := path_join dest "model"
-    let _ := exec "rm" ["-rf", "--", ds_dir, mod_dir]
+    let _ := exec_with "rm" ["-rf", "--", ds_dir, mod_dir] "" [] ""
     let _ := (mkdir_p ds_dir)?
     let _ := (mkdir_p mod_dir)?
     let jsonl := path_join ds_dir "ruchy-source-corpus.jsonl"
@@ -721,10 +726,14 @@ def hf_ensure_repo_with (repo_type : Str) (repo_id : Str) (tok : secret Str) (pu
       let _ := (eprint (cat5 "export-hf-bundle: failed to ensure HF " repo_type " repo " repo_id (cat3 " (HTTP " http_code ")")))?
       Ok false
 
+def is_hex40 (s : Str) : Bool :=
+  let cs := str_split s ""
+  cs.len == 40 && is_lower_hex s
+
 def extract_commit_oid (resp : Str) : Str :=
   let from_json := match json_get resp "commitOid"
     | Ok v =>
-      if v != "" && v != "null" && is_lower_hex v then v else ""
+      if v != "" && v != "null" && is_hex40 v then v else ""
     | Err _ => ""
   if from_json != "" then
     from_json
@@ -732,7 +741,7 @@ def extract_commit_oid (resp : Str) : Str :=
     let p1 := str_split resp "\"commitOid\":\""
     let from_field := if p1.len >= 2 then
       let p2 := str_split p1[1] "\""
-      if p2.len >= 1 && is_lower_hex p2[0] then p2[0] else ""
+      if p2.len >= 1 && is_hex40 p2[0] then p2[0] else ""
     else ""
     if from_field != "" then
       from_field
@@ -740,8 +749,7 @@ def extract_commit_oid (resp : Str) : Str :=
       let c1 := str_split resp "commit/"
       if c1.len >= 2 then
         let cand := safe_slice c1[1] 0 40
-        let ccs := str_split cand ""
-        if ccs.len == 40 && is_lower_hex cand then cand else ""
+        if is_hex40 cand then cand else ""
       else
         ""
 
@@ -772,7 +780,7 @@ def hf_upload_dir_body (repo_type : Str) (repo_id : Str) (dir : Str) (summary : 
       if b64_ok then
         let rel := sorted[i]
         let f := path_join dir rel
-        let (brc, bout, _) := (exec "base64" ["-w", "0", "--", f])?
+        let (brc, bout, _) := (exec_with "base64" ["-w", "0", "--", f] "" [] "")?
         if brc != 0 then
           b64_ok := false
         else
@@ -1005,9 +1013,9 @@ def self_test_body (tmp : Str) : Result Int IoError :=
   let sym_target := path_join tmp "sym_target.ruchy"
   let _ := (write_file sym_target "def main : Int := 12\n")?
   let _ := remove_file (path_join sym_dir "s1.ruchy")
-  let _ := (exec_ok "ln" ["-s", sym_target, path_join sym_dir "s1.ruchy"])?
+  let (ln_rc, _, _) := (exec_with "ln" ["-s", sym_target, path_join sym_dir "s1.ruchy"] "" [] "")?
   let _ := (write_file (path_join sym_dir "triples.jsonl") (make_triple_row_json "1" st_f[0] st_f[1] "vm-jit-parity" st_f[2] st_f[3] st_f[4] st_f[5] st_f[6] st_f[7] st_f[8] st_f[9]))?
-  let c5f := !(export_bundle (path_join tmp_out "sym") "" "" sym_dir "." ["corpus"] "" "five-artifact-v1" "aprender-lm-v1")?
+  let c5f := ln_rc == 0 && !(export_bundle (path_join tmp_out "sym") "" "" sym_dir "." ["corpus"] "" "five-artifact-v1" "aprender-lm-v1")?
   -- Pipe-delimiter spoofing in fname
   let pipe_fname := cat5 ut[0] "|" ut[1] "|vm-jit-parity" ""
   let _ := (write_file (path_join unsafe_dir "triples.jsonl") (make_triple_row_json "1" pipe_fname ut[1] "vm-jit-parity" ut[2] ut[3] ut[4] ut[5] ut[6] ut[7] ut[8] ut[9]))?
@@ -1225,7 +1233,7 @@ def run_export_and_upload (out_dir : Str) (lm_apr : Str) (policy_apr : Str) (tri
         if ok_up then Ok 0 else Ok 1
 
 def run_with_worktree (wt_tmp : Str) (out_dir : Str) (lm_apr : Str) (policy_apr : Str) (triples_dir : Str) (target_tag : Str) (triples_schema : Str) (lm_format_label : Str) (model_repo : Str) (dataset_repo : Str) : Result Int IoError :=
-  let (wrc, _, _) := (exec "git" ["worktree", "add", "--detach", wt_tmp, cat3 "refs/tags/" target_tag "^{commit}"])?
+  let (wrc, _, _) := (exec_with "git" ["worktree", "add", "--detach", wt_tmp, cat3 "refs/tags/" target_tag "^{commit}"] "" [] "")?
   if wrc != 0 then
     let _ := (eprint (cat2 "export-hf-bundle: cannot checkout tag " target_tag))?
     Ok 1
@@ -1359,7 +1367,7 @@ def run_main (u : ()) : Result Int IoError :=
   else if target_tag != "" then
     let wt_tmp := (mktemp_dir "export-hf-wt")?
     let res := run_with_worktree wt_tmp out_dir lm_apr policy_apr triples_dir target_tag triples_schema lm_format_label model_repo dataset_repo
-    let _ := exec "git" ["worktree", "remove", "--force", wt_tmp]
+    let _ := exec_with "git" ["worktree", "remove", "--force", wt_tmp] "" [] ""
     let _ := remove_temp_dir wt_tmp
     res
   else

@@ -81,7 +81,7 @@ def find_ruchy_bin (u : ()) : Result (Option Str) IoError :=
   if from_env != "" then
     Ok (Some from_env)
   else
-    let (wrc, wout, _) := (exec "sh" ["-c", "command -v ruchy 2>/dev/null"])?
+    let (wrc, wout, _) := (exec_with "sh" ["-c", "command -v ruchy 2>/dev/null"] "" [] "")?
     let wtrim := str_trim wout
     if wrc == 0 && wtrim != "" then
       Ok (Some wtrim)
@@ -193,7 +193,7 @@ def run_learning_and_publish (dry_run : Bool) (ver : Str) (tag : Str) (model_rep
                     ["publish", "--locked", "--package", "ruchy", "--dry-run"]
                   else
                     ["publish", "--locked", "--package", "ruchy"]
-                  let rc_pub := if has_cargo_tok then
+                  let rc_pub := if !dry_run && has_cargo_tok then
                     match cargo_tok_res
                     | Ok c_tok =>
                       let (prc, pout, perr) := (exec_with_secrets "cargo" pub_args work_dir pub_env [("CARGO_REGISTRY_TOKEN", c_tok)] "")?
@@ -501,11 +501,16 @@ def self_test_body (tmp : Str) : Result Int IoError :=
   let h_tok_path := path_join tmp "hf_tok"
   let _ := (write_file h_tok_path "hf_live_tok_456")?
 
-  -- 1. Positive dry-run flow
+  -- 1. Positive dry-run flow (CARGO_REGISTRY_TOKEN must NOT be forwarded on --dry-run)
   let _ := (write_file log_file "")?
   let rc_dry := (publish_flow true "" "paiml/ruchy-lm" "paiml/ruchy-corpus" repo scripts_d home_d stub_ruchy base_env (secret_file c_tok_path) (Err NotFound) 0)?
   let log_dry := (read_file log_file)?
-  let ok1 := rc_dry == 0 && str_contains log_dry "LM_CLEAN" && str_contains log_dry "CARGO_PUBLISH_ARGS=publish --locked --package ruchy --dry-run" && !str_contains log_dry "LEAK_IN_"
+  let ok1 := rc_dry == 0
+    && str_contains log_dry "LM_CLEAN"
+    && str_contains log_dry "CARGO_PUBLISH_ARGS=publish --locked --package ruchy --dry-run"
+    && str_contains log_dry "CARGO_PUBLISH_TOK=UNSET"
+    && str_contains log_dry "CARGO_PUBLISH_HF=UNSET"
+    && !str_contains log_dry "LEAK_IN_"
 
   -- 2. Positive live publish flow with CARGO_REGISTRY_TOKEN + HF_TOKEN
   let _ := (write_file log_file "")?
