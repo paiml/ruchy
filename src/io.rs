@@ -67,9 +67,16 @@ pub(crate) fn call(
         Prim::ExecOk => crate::proc::exec_ok(&args[0], &args[1]),
         Prim::Pipe => crate::proc::pipe(&args[0], &args[1], &args[2], &args[3]),
         Prim::ExecTimeout => crate::proc::exec_timeout(&args[0], &args[1], &args[2]),
-        Prim::ExecWith => crate::proc::exec_with(&args[0], &args[1], &args[2], &args[3], &args[4]),
-        Prim::ExecWithSecrets => crate::proc::exec_with_secrets(
-            &args[0], &args[1], &args[2], &args[3], &args[4], &args[5],
+        Prim::ExecWith => {
+            crate::proc::exec_with(&args[0], &args[1], &args[2], &args[3], None, &args[4])
+        }
+        Prim::ExecWithSecrets => crate::proc::exec_with(
+            &args[0],
+            &args[1],
+            &args[2],
+            &args[3],
+            Some(&args[4]),
+            &args[5],
         ),
         _ => return None,
     })
