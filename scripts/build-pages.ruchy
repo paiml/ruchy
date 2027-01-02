@@ -1,0 +1,832 @@
+-- Pure Ruchy builder & Brick-tier (<= 64 KiB gz) budget gate for
+-- https://paiml.github.io/ruchy/ (aprender-present-core WASM dashboard).
+-- Pure Ruchy counterpart to scripts/build-pages.sh.
+--
+-- Usage:
+--   ruchy run scripts/build-pages.ruchy -- [--wasm <path>] [--skip-tree] <dist_dir>
+--   ruchy run scripts/build-pages.ruchy -- --self-test
+
+def cat2 (a : Str) (b : Str) : Str :=
+  str_join "" [a, b]
+
+def cat3 (a : Str) (b : Str) (c : Str) : Str :=
+  str_join "" [a, b, c]
+
+def cat4 (a : Str) (b : Str) (c : Str) (d : Str) : Str :=
+  str_join "" [a, b, c, d]
+
+def is_file_bool (p : Str) : Result Bool IoError :=
+  match is_file p
+  | Ok b => Ok b
+  | Err _ => Ok false
+
+def is_digit_char (c : Str) : Bool :=
+  str_contains "0123456789" c
+
+def digit_val (ch : Str) : Nat :=
+  if ch == "0" then 0
+  else if ch == "1" then 1
+  else if ch == "2" then 2
+  else if ch == "3" then 3
+  else if ch == "4" then 4
+  else if ch == "5" then 5
+  else if ch == "6" then 6
+  else if ch == "7" then 7
+  else if ch == "8" then 8
+  else 9
+
+def parse_nat_opt (s : Str) : Option Nat :=
+  let t := str_trim s
+  let cs := str_split t ""
+  if cs.len == 0 then
+    None
+  else
+    let mut ok := true
+    let mut acc : Nat := 0
+    for i in 0 .. cs.len do
+      let ch := cs[i]
+      if !is_digit_char ch then
+        ok := false
+      else
+        acc := acc * 10 + digit_val ch
+    if ok then Some acc else None
+
+def is_digits_range (s : Str) (min_len : Nat) (max_len : Nat) : Bool :=
+  let cs := str_split s ""
+  if cs.len < min_len || cs.len > max_len then
+    false
+  else
+    let mut ok := true
+    for i in 0 .. cs.len do
+      if !is_digit_char cs[i] then
+        ok := false
+      else ()
+    ok
+
+def is_r4_num (s : Str) : Bool :=
+  let parts := str_split s "."
+  if parts.len != 2 then
+    false
+  else
+    is_digits_range parts[0] 1 4 && is_digits_range parts[1] 1 4
+
+def is_date_stem (s : Str) : Bool :=
+  let cs := str_split s ""
+  if cs.len == 0 then
+    false
+  else
+    let mut ok := true
+    for i in 0 .. cs.len do
+      if !is_digit_char cs[i] && cs[i] != "-" then
+        ok := false
+      else ()
+    ok
+
+def check_wasm_budget (wasm : Str) : Result Bool IoError :=
+  let ok_file := (is_file_bool wasm)?
+  if !ok_file then
+    let _ := (eprint (cat2 "FAIL build-pages: missing wasm artifact " wasm))?
+    Ok false
+  else
+    let (rc, out, _) := (pipe "gzip" ["-9", "-c", "--", wasm] "wc" ["-c"])?
+    if rc != 0 then
+      let _ := (eprint (cat2 "FAIL build-pages: failed to gzip " wasm))?
+      Ok false
+    else
+      match parse_nat_opt out
+      | None =>
+        let _ := (eprint (cat2 "FAIL build-pages: invalid gzip size for " wasm))?
+        Ok false
+      | Some gz_bytes =>
+        if gz_bytes == 0 then
+          let _ := (eprint (cat2 "FAIL build-pages: empty wasm artifact " wasm))?
+          Ok false
+        else if gz_bytes > 65536 then
+          let _ := (eprint (cat4 "FAIL build-pages: " wasm " is " (cat2 (nat_to_str gz_bytes) " B gz (limit 65536 B)")))?
+          Ok false
+        else
+          let _ := (print (cat4 "PASS build-pages [Brick]: " (path_basename wasm) " = " (cat2 (nat_to_str gz_bytes) " B gz (<= 65536 B)")))?
+          Ok true
+
+def check_tree_no_wgpu (tree_txt : Str) : Result Bool IoError :=
+  let lines := str_lines tree_txt
+  let mut bad := false
+  for i in 0 .. lines.len do
+    let toks := str_split lines[i] " "
+    for j in 0 .. toks.len do
+      if toks[j] == "wgpu" || toks[j] == "naga" then
+        let mut k := j + 1
+        while k < toks.len && toks[k] == "" do
+          k := k + 1
+        if k < toks.len then
+          let vtok := toks[k]
+          let vcs := str_split vtok ""
+          if vcs.len >= 2 && vcs[0] == "v" && is_digit_char vcs[1] then
+            bad := true
+          else ()
+        else ()
+      else ()
+  if bad then
+    let _ := (eprint "FAIL build-pages: forbidden crate (wgpu/naga) in site wasm32 tree")?
+    Ok false
+  else
+    Ok true
+
+def check_site_lock_sources (lock_path : Str) : Result Bool IoError :=
+  let ok_file := (is_file_bool lock_path)?
+  if !ok_file then
+    let _ := (eprint (cat2 "FAIL build-pages: missing " lock_path))?
+    Ok false
+  else
+    let txt := (read_file lock_path)?
+    let lines := str_lines txt
+    let mut bad_line := ""
+    for i in 0 .. lines.len do
+      let ln := lines[i]
+      if str_starts_with ln "source = \"" then
+        let ok_crates := ln == "source = \"registry+https://github.com/rust-lang/crates.io-index\""
+        let ok_paiml := str_starts_with ln "source = \"git+https://github.com/paiml/"
+        if !ok_crates && !ok_paiml && bad_line == "" then
+          bad_line := ln
+        else ()
+      else ()
+    if bad_line != "" then
+      let _ := (eprint (cat4 "FAIL build-pages: disallowed source in " lock_path ": " bad_line))?
+      Ok false
+    else
+      Ok true
+
+def hex_val (c : Str) : Int :=
+  if c == "0" then 0 else if c == "1" then 1 else if c == "2" then 2
+  else if c == "3" then 3 else if c == "4" then 4 else if c == "5" then 5
+  else if c == "6" then 6 else if c == "7" then 7 else if c == "8" then 8
+  else if c == "9" then 9 else if c == "a" || c == "A" then 10
+  else if c == "b" || c == "B" then 11 else if c == "c" || c == "C" then 12
+  else if c == "d" || c == "D" then 13 else if c == "e" || c == "E" then 14
+  else if c == "f" || c == "F" then 15 else -1
+
+def is_clean_r4_bytes (file : Str) : Result Bool IoError :=
+  let (rc, out, _) := (exec "od" ["-An", "-tx1", "-v", "--", file])?
+  if rc != 0 then
+    Ok false
+  else
+    let lines := str_lines out
+    let mut ok := true
+    for i in 0 .. lines.len do
+      let toks := str_split lines[i] " "
+      for j in 0 .. toks.len do
+        let tok := toks[j]
+        if tok != "" then
+          let cs := str_split tok ""
+          if cs.len != 2 then
+            ok := false
+          else
+            let hi := hex_val cs[0]
+            let lo := hex_val cs[1]
+            if hi < 0 || lo < 0 then
+              ok := false
+            else
+              let b := hi * 16 + lo
+              let allowed := b == 9 || b == 10 || (b >= 32 && b <= 126)
+              if !allowed then
+                ok := false
+              else ()
+        else ()
+    Ok ok
+
+def ascii_ord (c : Str) : Nat :=
+  if c == "\t" then
+    9
+  else
+    let tbl := " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    let cs := str_split tbl ""
+    let mut found : Nat := 127
+    for i in 0 .. cs.len do
+      if found == 127 && cs[i] == c then
+        found := 32 + i
+      else ()
+    found
+
+def str_lt (a : Str) (b : Str) : Bool :=
+  let ca := str_split a ""
+  let cb := str_split b ""
+  let lim := if ca.len < cb.len then ca.len else cb.len
+  let mut i : Nat := 0
+  let mut decided := false
+  let mut res := false
+  while i < lim && !decided do
+    if ca[i] != cb[i] then
+      res := ascii_ord ca[i] < ascii_ord cb[i]
+      decided := true
+    else
+      i := i + 1
+  if decided then res else ca.len < cb.len
+
+def sort_strs (arr : Vec Str ?) (n : Nat) : Vec Str ? :=
+  let mut out := fill n ""
+  for i in 0 .. n do
+    out[i] := arr[i]
+  for i in 0 .. n do
+    let mut j := i + 1
+    while j < n do
+      if str_lt out[j] out[i] then
+        let tmp := out[i]
+        out[i] := out[j]
+        out[j] := tmp
+      else ()
+      j := j + 1
+  out
+
+def list_r4_programs (u : ()) : Result (Vec Str ?) IoError :=
+  let entries := (list_dir "bench/r4")?
+  let mut names := fill entries.len ""
+  let mut cnt : Nat := 0
+  for i in 0 .. entries.len do
+    let base := path_basename entries[i]
+    if str_ends_with base "-small.ruchy" || str_ends_with base "-large.ruchy" then
+      let cs := str_split base ""
+      names[cnt] := str_slice base 0 (cs.len - 6)
+      cnt := cnt + 1
+    else ()
+  Ok (sort_strs names cnt)
+
+def is_r4_result_name (base : Str) : Bool :=
+  if !str_ends_with base "-arm64.tsv" then
+    false
+  else
+    let cs := str_split base ""
+    cs.len == 20
+      && is_digit_char cs[0] && is_digit_char cs[1] && is_digit_char cs[2] && is_digit_char cs[3]
+      && cs[4] == "-" && is_digit_char cs[5] && is_digit_char cs[6]
+      && cs[7] == "-" && is_digit_char cs[8] && is_digit_char cs[9]
+
+def check_r4_line1 (ln : Str) (stem : Str) : Bool :=
+  let pref := cat3 "# arm64 host, " stem ", "
+  if !is_date_stem stem || !str_starts_with ln pref then
+    false
+  else
+    let pcs := str_split pref ""
+    let lcs := str_split ln ""
+    let rem := lcs.len - pcs.len
+    rem >= 1 && rem <= 90
+
+def check_r4_line2 (ln : Str) : Bool :=
+  let p1 := "# aarch64, core "
+  let p2 := ", proven checks left out: true, median of "
+  let p3 := " runs"
+  if !str_starts_with ln p1 || !str_ends_with ln p3 then
+    false
+  else
+    let lcs := str_split ln ""
+    let p1cs := str_split p1 ""
+    let p3cs := str_split p3 ""
+    if lcs.len < p1cs.len + p3cs.len then
+      false
+    else
+      let inner := str_slice ln p1cs.len (lcs.len - p3cs.len)
+      let parts := str_split inner p2
+      if parts.len != 2 then
+        false
+      else
+        is_digits_range parts[0] 1 3 && is_digits_range parts[1] 1 3
+
+def check_r4_line3 (ln : Str) : Bool :=
+  let pref := "# load at start: "
+  if !str_starts_with ln pref then
+    false
+  else
+    let pcs := str_split pref ""
+    let lcs := str_split ln ""
+    is_r4_num (str_slice ln pcs.len lcs.len)
+
+def check_r4_header (ln : Str) : Bool :=
+  let cols := str_split ln "\t"
+  cols.len == 7 && cols[0] == "track" && cols[1] == "program"
+    && cols[2] != "" && cols[3] != ""
+    && cols[4] == "reference s" && cols[5] == "emitted s" && cols[6] == "ratio"
+
+def check_r4_track_summary (ln : Str) (track : Str) : Bool :=
+  let p1 := cat3 "# track " track ": geometric mean "
+  let p2 := " (target "
+  let p3 := "), worst "
+  let p4 := " (floor "
+  let p5 := ")"
+  if !str_starts_with ln p1 || !str_ends_with ln p5 then
+    false
+  else
+    let lcs := str_split ln ""
+    let p1cs := str_split p1 ""
+    let inner := str_slice ln p1cs.len (lcs.len - 1)
+    let s1 := str_split inner p2
+    if s1.len != 2 then
+      false
+    else
+      let s2 := str_split s1[1] p3
+      if s2.len != 2 then
+        false
+      else
+        let s3 := str_split s2[1] p4
+        if s3.len != 2 then
+          false
+        else
+          is_r4_num s1[0] && is_r4_num s2[0] && is_r4_num s3[0] && is_r4_num s3[1]
+
+def r4_lines (file : Str) : Result (Option Str) IoError :=
+  let clean := (is_clean_r4_bytes file)?
+  if !clean then
+    let _ := (eprint (cat3 "FAIL build-pages: " file " has bytes that no such file should have"))?
+    Ok None
+  else
+    let base := path_basename file
+    if !str_ends_with base "-arm64.tsv" then
+      let _ := (eprint (cat3 "FAIL build-pages: " file " has unexpected filename"))?
+      Ok None
+    else
+      let bcs := str_split base ""
+      let stem := str_slice base 0 (bcs.len - 10)
+      let txt := (read_file file)?
+      let raw_lines := str_lines txt
+      let mut n_lines := raw_lines.len
+      while n_lines > 0 && raw_lines[n_lines - 1] == "" do
+        n_lines := n_lines - 1
+      let progs := (list_r4_programs ())?
+      let want_n := 4 + 2 * progs.len + 2
+      if progs.len == 0 || n_lines != want_n then
+        let _ := (eprint (cat3 "FAIL build-pages: " file " has not the lines that are expected"))?
+        Ok None
+      else
+        let mut ok := check_r4_line1 raw_lines[0] stem
+          && check_r4_line2 raw_lines[1]
+          && check_r4_line3 raw_lines[2]
+          && check_r4_header raw_lines[3]
+          && check_r4_track_summary raw_lines[4 + 2 * progs.len] "1"
+          && check_r4_track_summary raw_lines[4 + 2 * progs.len + 1] "2"
+        if !ok then
+          let _ := (eprint (cat3 "FAIL build-pages: " file " has not the lines that are expected"))?
+          Ok None
+        else
+          let mut out_lines := fill (5 + progs.len) ""
+          let mut on : Nat := 0
+          for ci in 0 .. 3 do
+            let cl := raw_lines[ci]
+            let ccs := str_split cl ""
+            out_lines[on] := cat2 "R4N|" (str_slice cl 2 ccs.len)
+            on := on + 1
+          let t1s := raw_lines[4 + 2 * progs.len]
+          let t1cs := str_split t1s ""
+          out_lines[on] := cat2 "R4N|" (str_slice t1s 2 t1cs.len)
+          on := on + 1
+          let t2s := raw_lines[4 + 2 * progs.len + 1]
+          let t2cs := str_split t2s ""
+          out_lines[on] := cat2 "R4N|" (str_slice t2s 2 t2cs.len)
+          on := on + 1
+          for pi in 0 .. progs.len do
+            let p := progs[pi]
+            let r1 := str_split raw_lines[4 + 2 * pi] "\t"
+            let r2 := str_split raw_lines[4 + 2 * pi + 1] "\t"
+            let r1_ok := r1.len == 7 && r1[0] == "1" && r1[1] == p
+              && r1[2] != "" && r1[3] != ""
+              && is_r4_num r1[4] && is_r4_num r1[5] && is_r4_num r1[6]
+            let r2_ok := r2.len == 7 && r2[0] == "2" && r2[1] == p
+              && r2[2] != "" && r2[3] != ""
+              && is_r4_num r2[4] && is_r4_num r2[5] && is_r4_num r2[6]
+            if !r1_ok || !r2_ok then
+              ok := false
+            else
+              out_lines[on] := str_join "|" ["R4", r1[1], r1[4], r1[5], r1[6]]
+              on := on + 1
+          if !ok then
+            let _ := (eprint (cat3 "FAIL build-pages: " file " has not the lines that are expected"))?
+            Ok None
+          else
+            Ok (Some (str_join "\n" out_lines))
+
+def json_str_field (line : Str) (key : Str) : Option Str :=
+  let pat := cat3 "\"" key "\": \""
+  let parts := str_split line pat
+  if parts.len < 2 then
+    None
+  else
+    let rest := str_split parts[1] "\""
+    if rest.len >= 1 then Some rest[0] else None
+
+def json_num_field (line : Str) (key : Str) : Option Str :=
+  let pat := cat3 "\"" key "\":"
+  let parts := str_split line pat
+  if parts.len < 2 then
+    None
+  else
+    let tail := str_trim parts[1]
+    let c1 := str_split tail ","
+    let c2 := str_split c1[0] "}"
+    Some (str_trim c2[0])
+
+def json_get_or (doc : Str) (key : Str) (fallback : Str) : Str :=
+  match json_get doc key
+  | Ok v => v
+  | Err _ => fallback
+
+def extract_int_array (doc : Str) (key : Str) : Vec Str ? :=
+  let pat := cat3 "\"" key "\""
+  let p1 := str_split doc pat
+  if p1.len < 2 then
+    fill 0 ""
+  else
+    let p2 := str_split p1[1] "["
+    if p2.len < 2 then
+      fill 0 ""
+    else
+      let p3 := str_split p2[1] "]"
+      let body := str_trim p3[0]
+      if body == "" then fill 0 "" else str_split body ","
+
+def opt_or (o : Option Str) (cur : Str) : Str :=
+  match o
+  | Some v => v
+  | None => cur
+
+def panel_vs_rust (txt : Str) : Str :=
+  let lines := str_lines txt
+  let mut rows := fill lines.len ""
+  let mut rn : Nat := 0
+  let mut tag := ""
+  let mut id := ""
+  let mut pr := ""
+  let mut rm := ""
+  let mut nm := ""
+  let mut im := ""
+  let mut sn := ""
+  for i in 0 .. lines.len do
+    let ln := lines[i]
+    if str_contains ln "\"arch\": \"x86_64\"" then
+      tag := "K64"
+    else if str_contains ln "\"arch\": \"aarch64\"" then
+      tag := "KARM"
+    else ()
+    id := opt_or (json_str_field ln "id") id
+    pr := opt_or (json_str_field ln "proved") pr
+    rm := opt_or (json_num_field ln "ruchy_ms") rm
+    nm := opt_or (json_num_field ln "naive_ms") nm
+    im := opt_or (json_num_field ln "idiomatic_ms") im
+    sn := opt_or (json_num_field ln "speedup_vs_naive") sn
+    match json_num_field ln "speedup_vs_idiomatic"
+    | Some si =>
+      if tag != "" && id != "" then
+        rows[rn] := str_join "|" [tag, id, pr, rm, nm, im, sn, si]
+        rn := rn + 1
+      else ()
+    | None => ()
+  let mut res := fill rn ""
+  for i in 0 .. rn do
+    res[i] := rows[i]
+  str_join "\n" res
+
+def panel_bench_receipt (txt : Str) (tag : Str) : Str :=
+  let lines := str_lines txt
+  let mut rows := fill lines.len ""
+  let mut rn : Nat := 0
+  let mut f := ""
+  let mut vm := ""
+  let mut jm := ""
+  let mut sp := ""
+  let mut rm := ""
+  for i in 0 .. lines.len do
+    let ln := lines[i]
+    f := opt_or (json_str_field ln "file") f
+    vm := opt_or (json_num_field ln "vm_median_ms") vm
+    jm := opt_or (json_num_field ln "jit_median_ms") jm
+    sp := opt_or (json_num_field ln "speedup") sp
+    rm := opt_or (json_num_field ln "rust_median_ms") rm
+    match json_num_field ln "rust_speedup"
+    | Some _ =>
+      if f != "" then
+        rows[rn] := str_join "|" [tag, f, vm, jm, rm, sp]
+        rn := rn + 1
+        f := ""
+      else ()
+    | None => ()
+  let mut res := fill rn ""
+  for i in 0 .. rn do
+    res[i] := rows[i]
+  str_join "\n" res
+
+def generate_manifest (out_path : Str) : Result Bool IoError :=
+  let sp_p := "docs/benchmarks/cross-arch-self-play-receipt.json"
+  let sc_p := "docs/benchmarks/self-play-scorecard.json"
+  let vs_p := "docs/benchmarks/vs-rust-speedup.json"
+  let bx_p := "docs/benchmarks/bench-receipt-x86_64.json"
+  let ba_p := "docs/benchmarks/bench-receipt-arm64.json"
+  let reqs := [sp_p, sc_p, vs_p, bx_p, ba_p]
+  let mut missing := ""
+  for i in 0 .. reqs.len do
+    let okf := (is_file_bool reqs[i])?
+    if !okf && missing == "" then
+      missing := reqs[i]
+    else if okf && missing == "" then
+      let t := (read_file reqs[i])?
+      if t == "" then
+        missing := reqs[i]
+      else ()
+    else ()
+  if missing != "" then
+    let _ := (eprint (cat2 "FAIL build-pages: missing or empty required receipt " missing))?
+    Ok false
+  else
+    let (grc, gout, _) := (exec "git" ["rev-parse", "--short", "HEAD"])?
+    let commit := if grc == 0 && str_trim gout != "" then str_trim gout else "unknown"
+    let sp := (read_file sp_p)?
+    let sc := (read_file sc_p)?
+    let vs := (read_file vs_p)?
+    let bx := (read_file bx_p)?
+    let ba := (read_file ba_p)?
+
+    let bit_exact := if str_contains sp "\"bit_exact\": true" || str_contains sp "\"bit_exact\":true" then "true" else "false"
+    let c0 := extract_int_array sc "control_pass"
+    let c1 := extract_int_array sc "trained_pass"
+    let pair_n := if c0.len < c1.len then c0.len else c1.len
+    let mut b_cnt : Nat := 0
+    let mut c_cnt : Nat := 0
+    for i in 0 .. pair_n do
+      let v0 := str_trim c0[i]
+      let v1 := str_trim c1[i]
+      if v1 == "1" && v0 == "0" then
+        b_cnt := b_cnt + 1
+      else ()
+      if v1 == "0" && v0 == "1" then
+        c_cnt := c_cnt + 1
+      else ()
+
+    let r4_entries := (list_dir "bench/r4/results")?
+    let mut r4_files := fill r4_entries.len ""
+    let mut r4_n : Nat := 0
+    for i in 0 .. r4_entries.len do
+      let base := path_basename r4_entries[i]
+      if is_r4_result_name base then
+        r4_files[r4_n] := path_join "bench/r4/results" base
+        r4_n := r4_n + 1
+      else ()
+    if r4_n == 0 then
+      let _ := (eprint "FAIL build-pages: no R4 arm64 result files found")?
+      Ok false
+    else
+      let sorted_r4 := sort_strs r4_files r4_n
+      let newest_r4 := sorted_r4[r4_n - 1]
+      match (r4_lines newest_r4)?
+      | None => Ok false
+      | Some r4_txt =>
+        let p2 := panel_vs_rust vs
+        let p3x := panel_bench_receipt bx "J64"
+        let p3a := panel_bench_receipt ba "JARM"
+        let manifest := str_join "\n" [
+          cat2 "build_commit=" commit,
+          cat2 "sp_date=" (json_get_or sp "date_utc" ""),
+          cat2 "sp_rounds=" (json_get_or sp "rounds" "0"),
+          cat2 "sp_bundles=" (json_get_or sp "emitted_bundles" "0"),
+          cat2 "sp_files=" (json_get_or sp "emitted_files" "0"),
+          cat2 "sp_promoted=" (json_get_or sp "promoted" "false"),
+          cat2 "sp_loss_before=" (json_get_or sp "loss_before" "0"),
+          cat2 "sp_loss_after=" (json_get_or sp "loss_after" "0"),
+          cat2 "sp_apr_sha=" (json_get_or sp "out_apr_sha256" ""),
+          cat2 "sp_triples_sha=" (json_get_or sp "triples_jsonl_sha256" ""),
+          cat2 "sp_hosts_bit_exact=" bit_exact,
+          cat2 "sc_n_tasks=" (json_get_or sc "n_tasks" "0"),
+          cat2 "sc_k_hidden=" (json_get_or sc "k_hidden" "0"),
+          cat2 "sc_ctrl_p1=" (json_get_or sc "control_p1_total" "0"),
+          cat2 "sc_trn_p1=" (json_get_or sc "trained_p1_total" "0"),
+          cat2 "sc_ctrl_p5=" (json_get_or sc "control_p5_total" "0"),
+          cat2 "sc_trn_p5=" (json_get_or sc "trained_p5_total" "0"),
+          cat2 "sc_b=" (nat_to_str b_cnt),
+          cat2 "sc_c=" (nat_to_str c_cnt),
+          cat2 "sc_commit_sha=" (json_get_or sc "commitment_sha256" ""),
+          cat2 "sc_m1_sha=" (json_get_or sc "m1_apr_v2_sha256" ""),
+          p2,
+          p3x,
+          p3a,
+          r4_txt,
+          ""
+        ]
+        if !str_contains manifest "\nK64|" then
+          let _ := (eprint "FAIL build-pages: generated manifest missing kernel rows")?
+          Ok false
+        else
+          let _ := (write_file out_path manifest)?
+          Ok true
+
+def is_safe_relative_dist (d : Str) : Bool :=
+  if d == "" || d == ".." || str_starts_with d "/" || str_starts_with d "-" || str_starts_with d "../" || str_ends_with d "/.." || str_contains d "/../" then
+    false
+  else
+    true
+
+def self_test_body (tmp : Str) : Result Int IoError :=
+  -- 1. Missing wasm fails (anti-vacuity)
+  let ok1 := !(check_wasm_budget (path_join tmp "nope.wasm"))?
+  -- 2. Oversized > 64 KiB incompressible wasm fails
+  let huge := path_join tmp "huge.wasm"
+  let _ := (exec_ok "dd" ["if=/dev/urandom", cat2 "of=" huge, "bs=1024", "count=80"])?
+  let ok2 := !(check_wasm_budget huge)?
+  -- 3. Small valid wasm passes
+  let tiny := path_join tmp "tiny.wasm"
+  let _ := (write_file tiny "wasm-tiny-placeholder")?
+  let ok3 := (check_wasm_budget tiny)?
+  -- 4. Forbidden wgpu/naga in tree fails
+  let ok4a := !(check_tree_no_wgpu "ruchy-site v0.1.0\n└── wgpu v0.19.0")?
+  let ok4b := !(check_tree_no_wgpu "ruchy-site v0.1.0\n└── naga v0.19.0")?
+  -- 5. Clean tree passes
+  let ok5 := (check_tree_no_wgpu "ruchy-site v0.1.0\n└── aprender-present-core v0.82.0")?
+  -- 6. Disallowed lockfile source fails
+  let bad_lock := path_join tmp "bad.lock"
+  let _ := (write_file bad_lock "source = \"git+https://evil.example/repo\"\n")?
+  let ok6 := !(check_site_lock_sources bad_lock)?
+  -- 7. R4 result file: good passes, trailing newline invariance, and all 24 fault mutations fail
+  let r4_name := "2026-12-24-arm64.tsv"
+  let r4_src := path_join "bench/r4/results" r4_name
+  let r4_tmp := path_join tmp r4_name
+  let r4_good := (r4_lines r4_src)?
+  let mut ok7 := false
+  match r4_good
+  | None =>
+    ok7 := false
+  | Some good_out =>
+    let orig_txt := (read_file r4_src)?
+    let ocs := str_split orig_txt ""
+    let no_nl := str_slice orig_txt 0 (ocs.len - 1)
+    let _ := (write_file r4_tmp no_nl)?
+    let r_no_nl := (r4_lines r4_tmp)?
+    let _ := (write_file r4_tmp (cat2 orig_txt "\n\n\n"))?
+    let r_extra_nl := (r4_lines r4_tmp)?
+    let inv_ok :=
+      match r_no_nl
+      | Some a =>
+        match r_extra_nl
+        | Some b => a == good_out && b == good_out
+        | None => false
+      | None => false
+    let faults := [
+      "s/1.008/1.0.08/",
+      "s/1.008/1,008/",
+      "s/1.008/-1.008/",
+      "s/1.021$/NaN/",
+      "s/1.021$/N/",
+      "s/1.021$/\\x01/",
+      "s/0.42$/&\\x00/",
+      "1s/, quiet.*//",
+      "1s/quiet.*//",
+      "s/1.021$/1e3/",
+      "s/1.021$/12345.6/",
+      "s/^(1.parse-small.*)1.021$/\\1.021/",
+      "/^1.parse-small/p",
+      "/^1.parse-small/d",
+      "s/^1.parse-small/1\\tparse-large/",
+      "s/^1.parse-small.*/&\\n1\\tother\\ta\\tb\\t9.0\\t0.001\\t-5/",
+      "s/^1.parse-small.*/&\\t1.0/",
+      "/track 1:/d",
+      "s/track 1:/track 2:/",
+      "s/^# load at start: .*/# load at start: ./",
+      "/^#/d",
+      "1s/12-24/12-23/",
+      "1s/$/ and more words than fit into the chart, so many that they would run over its edge/",
+      "s/$/\\r/"
+    ]
+    let mut faults_ok := inv_ok
+    for fi in 0 .. faults.len do
+      let _ := (exec_ok "cp" ["--", r4_src, r4_tmp])?
+      let (sed_rc, _, _) := (exec "sed" ["-i", "-E", faults[fi], r4_tmp])?
+      if sed_rc != 0 then
+        faults_ok := false
+      else
+        let (cmp_rc, _, _) := (exec "cmp" ["-s", "--", r4_src, r4_tmp])?
+        if cmp_rc == 0 then
+          faults_ok := false
+        else
+          match (r4_lines r4_tmp)?
+          | Some _ =>
+            faults_ok := false
+          | None => ()
+    ok7 := faults_ok && !check_r4_line2 "# aarch64, core runs"
+  -- 8. Safe dist_dir validation
+  let ok8 := is_safe_relative_dist "dist" && !is_safe_relative_dist "/tmp/dist" && !is_safe_relative_dist "../dist" && !is_safe_relative_dist "-bad"
+
+  if !ok1 then
+    let _ := (eprint "SELF-TEST FAIL: missing wasm accepted")?
+    Ok 1
+  else if !ok2 then
+    let _ := (eprint "SELF-TEST FAIL: >64 KiB gz wasm accepted")?
+    Ok 1
+  else if !ok3 then
+    let _ := (eprint "SELF-TEST FAIL: valid tiny wasm rejected")?
+    Ok 1
+  else if !ok4a || !ok4b then
+    let _ := (eprint "SELF-TEST FAIL: wgpu/naga tree accepted")?
+    Ok 1
+  else if !ok5 then
+    let _ := (eprint "SELF-TEST FAIL: clean tree rejected")?
+    Ok 1
+  else if !ok6 then
+    let _ := (eprint "SELF-TEST FAIL: disallowed lock source accepted")?
+    Ok 1
+  else if !ok7 then
+    let _ := (eprint "SELF-TEST FAIL: R4 validation or fault injection failed")?
+    Ok 1
+  else if !ok8 then
+    let _ := (eprint "SELF-TEST FAIL: dist_dir path safety check failed")?
+    Ok 1
+  else
+    let _ := (print "SELF-TEST OK: build-pages assertions passed (8/8)")?
+    Ok 0
+
+def self_test (u : ()) : Result Int IoError :=
+  let tmp := (mktemp_dir "build-pages-st")?
+  let res := self_test_body tmp
+  let _ := remove_temp_dir tmp
+  res
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  let mut do_st := false
+  let mut skip_tree := false
+  let mut show_help := false
+  let mut wasm_path := "site/target/wasm32-unknown-unknown/release/ruchy_site.wasm"
+  let mut dist_dir := ""
+  let mut bad_arg := false
+  let mut i : Nat := 0
+  while i < argv.len && !bad_arg do
+    let a := argv[i]
+    if a == "--self-test" then
+      do_st := true
+    else if a == "--skip-tree" then
+      skip_tree := true
+    else if a == "-h" || a == "--help" then
+      show_help := true
+    else if a == "--wasm" then
+      i := i + 1
+      if i < argv.len then
+        wasm_path := argv[i]
+      else
+        bad_arg := true
+    else if str_starts_with a "-" then
+      bad_arg := true
+    else
+      dist_dir := a
+    i := i + 1
+
+  if bad_arg then
+    let _ := (eprint "build-pages: --wasm requires a path")?
+    Ok 2
+  else if show_help then
+    let _ := (print "usage: ruchy run scripts/build-pages.ruchy -- [--self-test] [--wasm <path>] [--skip-tree] <dist_dir>")?
+    Ok 0
+  else if do_st then
+    self_test ()
+  else if dist_dir == "" then
+    let _ := (eprint "build-pages: <dist_dir> required")?
+    Ok 2
+  else if !is_safe_relative_dist dist_dir then
+    let _ := (eprint (cat3 "FAIL build-pages: <dist_dir> must be a safe relative path (got " dist_dir ")"))?
+    Ok 2
+  else
+    let _ := (mkdir_p dist_dir)?
+    let ok_w := (check_wasm_budget wasm_path)?
+    if !ok_w then Ok 1
+    else
+      let ok_l := (check_site_lock_sources "site/Cargo.lock")?
+      if !ok_l then Ok 1
+      else
+        let mut ok_t := true
+        if !skip_tree then
+          let (trc, tout, terr) := (exec "cargo" ["tree", "--manifest-path", "site/Cargo.toml", "--target", "wasm32-unknown-unknown", "--locked"])?
+          if trc != 0 then
+            let _ := (eprint terr)?
+            ok_t := false
+          else
+            ok_t := (check_tree_no_wgpu tout)?
+        else ()
+        if !ok_t then Ok 1
+        else
+          let _ := (exec_ok "cp" ["--", "site/index.html", path_join dist_dir "index.html"])?
+          let _ := (exec_ok "cp" ["--", "site/app.js", path_join dist_dir "app.js"])?
+          let _ := (exec_ok "cp" ["--", wasm_path, path_join dist_dir "ruchy_site.wasm"])?
+          let ok_m := (generate_manifest (path_join dist_dir "manifest.txt"))?
+          if !ok_m then Ok 1
+          else
+            let h1 := (sha256_file (path_join dist_dir "index.html"))?
+            let h2 := (sha256_file (path_join dist_dir "app.js"))?
+            let h3 := (sha256_file (path_join dist_dir "ruchy_site.wasm"))?
+            let h4 := (sha256_file (path_join dist_dir "manifest.txt"))?
+            let sha_txt := str_join "\n" [
+              cat2 h1 "  index.html",
+              cat2 h2 "  app.js",
+              cat2 h3 "  ruchy_site.wasm",
+              cat2 h4 "  manifest.txt",
+              ""
+            ]
+            let _ := (write_file (path_join dist_dir "MANIFEST.sha256") sha_txt)?
+            let _ := (print (cat3 "PASS build-pages: assembled " dist_dir " (verified Brick budget + MANIFEST.sha256)"))?
+            Ok 0
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit code
+  | Err _ =>
+    let _ := eprint "FAIL build-pages: unexpected I/O error"
+    exit 1
