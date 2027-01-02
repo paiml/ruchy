@@ -149,4 +149,6 @@ wave1300_ruchy_script_gate! {
     wave1300_readme_mutation_pmat_254 => "docs/audits/readme-mutation-PMAT-254.ruchy",
     wave1300_prove_ruchy_5 => "examples/prove/prove-ruchy-5.ruchy",
     wave1300_wasm_build => "wasm/build.ruchy",
+    wave1300_lean_asm_arm64_check => "lean/asm/arm64/check.ruchy",
+    wave1300_lean_asm_x86_64_check => "lean/asm/x86_64/check.ruchy",
 }

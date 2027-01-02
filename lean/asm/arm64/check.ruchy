@@ -1,0 +1,583 @@
+-- Check the proof about arm64 count.s, starting from nothing but this repository.
+-- Pure Ruchy counterpart to lean/asm/arm64/check.sh.
+-- Usage:
+--   ruchy run lean/asm/arm64/check.ruchy -- [--conformance N] [WORKDIR]
+--   ruchy run lean/asm/arm64/check.ruchy -- --self-test
+def cat2 (a : Str) (b : Str) : Str := str_join "" [a, b]
+def cat3 (a : Str) (b : Str) (c : Str) : Str := str_join "" [a, b, c]
+def cat4 (a : Str) (b : Str) (c : Str) (d : Str) : Str := str_join "" [a, b, c, d]
+def safe_slice (s : Str) (lo : Nat) (hi : Nat) : Str :=
+  let n := s.len
+  let a := if lo > n then n else lo
+  let b := if hi > n then n else hi
+  if b <= a then "" else str_slice s a b
+def is_digit (c : Str) : Bool := c.len == 1 && str_contains "0123456789" c
+def digit_val (c : Str) : Nat :=
+  if c == "0" then 0 else if c == "1" then 1 else if c == "2" then 2
+  else if c == "3" then 3 else if c == "4" then 4 else if c == "5" then 5
+  else if c == "6" then 6 else if c == "7" then 7 else if c == "8" then 8 else 9
+def parse_nat_opt (s : Str) : Option Nat :=
+  let cs := str_split (str_trim s) ""
+  if cs.len == 0 || cs.len > 18 then None
+  else
+    let mut ok := true
+    let mut acc : Nat := 0
+    for i in 0 .. cs.len do
+      if !is_digit cs[i] then
+        ok := false
+      else
+        acc := acc * 10 + digit_val cs[i]
+    if ok then Some acc else None
+def is_lower_hex (s : Str) (expect_len : Nat) : Bool :=
+  let cs := str_split s ""
+  if cs.len != expect_len then false
+  else
+    let mut ok := true
+    for i in 0 .. cs.len do
+      ok := ok && str_contains "0123456789abcdef" cs[i]
+    ok
+def usage_text (u : ()) : Str :=
+  "usage: check.ruchy [--conformance N] [WORKDIR]\n       check.ruchy --self-test\n\n  --conformance N     run each instruction of count.s N times on 64-bit Arm\n  WORKDIR             keep working files here (default: temporary directory)\n  RUCHY_LEAN          path to lean binary (default: download pinned lean.pin)\n  LAKE                path to lake binary (default: <lean-prefix>/bin/lake)\n  LEAN_STACK_SIZE_KB  optional stack size passed to lake/leanchecker"
+def say (msg : Str) : Result () IoError :=
+  let _ := (print (cat2 "check.ruchy: " msg))?
+  Ok ()
+def print_if (s : Str) : Result () IoError :=
+  if s != "" then
+    let _ := (print (str_trim s))?
+    Ok ()
+  else Ok ()
+def eprint_if (s : Str) : Result () IoError :=
+  if s != "" then
+    let _ := (eprint (str_trim s))?
+    Ok ()
+  else Ok ()
+def die_msg (msg : Str) : Result Int IoError :=
+  let _ := (eprint (cat2 "check.ruchy: error: " msg))?
+  Ok 1
+def usage_err (msg : Str) : Result Int IoError :=
+  let _ := (eprint (cat2 "check.ruchy: error: " msg))?
+  let _ := (eprint (usage_text ()))?
+  Ok 2
+def env_or (name : Str) (fallback : Str) : Result Str IoError :=
+  match env_var name | Ok v => Ok (if v != "" then v else fallback) | Err _ => Ok fallback
+def is_file_bool (p : Str) : Result Bool IoError :=
+  match is_file p | Ok b => Ok b | Err _ => Ok false
+def is_dir_bool (p : Str) : Result Bool IoError :=
+  match is_dir p | Ok b => Ok b | Err _ => Ok false
+def is_exec_bool (p : Str) : Result Bool IoError :=
+  match is_executable p | Ok b => Ok b | Err _ => Ok false
+def file_nonempty (p : Str) : Result Bool IoError :=
+  match file_size p | Ok sz => Ok (sz > 0) | Err _ => Ok false
+def split_ws3 (line : Str) : (Str, Str, Str) :=
+  let toks := str_split (str_replace line "\t" " ") " "
+  let mut f1 := ""
+  let mut f2 := ""
+  let mut f3 := ""
+  for i in 0 .. toks.len do
+    let tok := str_trim toks[i]
+    if tok != "" then
+      if f1 == "" then
+        f1 := tok
+      else if f2 == "" then
+        f2 := tok
+      else if f3 == "" then
+        f3 := tok
+      else ()
+    else ()
+  (f1, f2, f3)
+def valid_archive_name (name : Str) : Bool :=
+  name != "" && !str_contains name "/" && !str_contains name ".."
+def validate_pin_content (txt : Str) : Bool :=
+  if txt == "" then false
+  else
+    let lines := str_lines txt
+    let mut ok := true
+    let mut hashes : Nat := 0
+    for i in 0 .. lines.len do
+      let (f1, f2, f3) := split_ws3 lines[i]
+      if f1 == "" || str_starts_with f1 "#" then ()
+      else if f1 == "name" || f1 == "version" then
+        ok := ok && f2 != ""
+      else if f3 == "" || !is_lower_hex f2 64 || !valid_archive_name f3 then
+        ok := false
+      else
+        hashes := hashes + 1
+    ok && hashes >= 1
+def validate_pin_file (pf : Str) : Result Bool IoError :=
+  if !(file_nonempty pf)? then Ok false
+  else Ok (validate_pin_content (read_file pf)?)
+def lookup_pin (txt : Str) (target : Str) : (Str, Str, Str) :=
+  let lines := str_lines txt
+  let mut version := ""
+  let mut sum := ""
+  let mut archive := ""
+  for i in 0 .. lines.len do
+    let (f1, f2, f3) := split_ws3 lines[i]
+    if f1 == "version" then
+      version := f2
+    else if f1 == target then
+      sum := f2
+      archive := f3
+    else ()
+  (version, sum, archive)
+def find_in_path (prog : Str) (path_env : Str) : Result Str IoError :=
+  if str_contains prog "/" then Ok (if (is_exec_bool prog)? then prog else "")
+  else
+    let dirs := str_split path_env ":"
+    let mut found := ""
+    let mut i : Nat := 0
+    while i < dirs.len && found == "" do
+      if dirs[i] != "" && (is_exec_bool (path_join dirs[i] prog))? then
+        found := path_join dirs[i] prog
+      else ()
+      i := i + 1
+    Ok found
+def need_tools (tools : Vec Str ?) (path_env : Str) : Result Str IoError :=
+  let mut missing := ""
+  let mut i : Nat := 0
+  while i < tools.len && missing == "" do
+    if (find_in_path tools[i] path_env)? == "" then
+      missing := tools[i]
+    else ()
+    i := i + 1
+  Ok missing
+def resolve_here (u : ()) : Result Str IoError :=
+  let cur := (cwd ())?
+  if (is_file_bool (path_join cur "lnsym.patch"))? then Ok cur
+  else if (is_file_bool (path_join (path_join cur "lean/asm/arm64") "lnsym.patch"))? then
+    Ok (path_join cur "lean/asm/arm64")
+  else
+    let (rc, out, _) := (exec_with "git" ["rev-parse", "--show-toplevel"] "" [] "")?
+    if rc == 0 then
+      let top := path_join (str_trim out) "lean/asm/arm64"
+      Ok (if (is_file_bool (path_join top "lnsym.patch"))? then top else "")
+    else Ok ""
+def parse_cli (argv : Vec Str ?) : (Int, Str, Str, Str) :=
+  let mut has_st := false
+  for i in 0 .. argv.len do
+    has_st := has_st || argv[i] == "--self-test"
+  if has_st then
+    if argv.len != 1 then (2, "--self-test cannot be combined with other options or arguments", "", "")
+    else (-1, "", "", "")
+  else
+    let mut rc : Int := 0
+    let mut err := ""
+    let mut tests := ""
+    let mut work := ""
+    let mut help := false
+    let mut i : Nat := 0
+    while i < argv.len && rc == 0 && !help do
+      let a := argv[i]
+      if a == "-h" || a == "--help" then
+        help := true
+      else if a == "--conformance" then
+        if i + 1 >= argv.len then
+          rc := 2
+          err := "--conformance needs a number"
+        else
+          match parse_nat_opt argv[i + 1]
+          | Some _ =>
+            tests := str_trim argv[i + 1]
+            i := i + 1
+          | None =>
+            rc := 2
+            err := cat2 "--conformance needs a non-negative integer: " argv[i + 1]
+      else if str_starts_with a "-" then
+        rc := 2
+        err := cat2 "unknown option " a
+      else if work != "" then
+        rc := 2
+        err := "more than one WORKDIR"
+      else
+        work := a
+      i := i + 1
+    if help then (-2, "", "", "") else (rc, err, tests, work)
+def copy_dir_files (src_dir : Str) (dst_dir : Str) : Result () IoError :=
+  let _ := (mkdir_p dst_dir)?
+  let entries := (list_dir src_dir)?
+  for i in 0 .. entries.len do
+    let sp := path_join src_dir entries[i]
+    if (is_file_bool sp)? then
+      let _ := (copy_file sp (path_join dst_dir entries[i]))?
+      ()
+    else ()
+  Ok ()
+def collect_lean_modules (work : Str) : Result (Vec Str ?) IoError :=
+  let c_entries := (list_dir (path_join work "Count"))?
+  let r_entries := (list_dir (path_join work "Ruchy"))?
+  let mut cnt : Nat := 2
+  for i in 0 .. c_entries.len do
+    cnt := cnt + (if str_ends_with c_entries[i] ".lean" && c_entries[i].len > 5 then 1 else 0)
+  for i in 0 .. r_entries.len do
+    cnt := cnt + (if str_ends_with r_entries[i] ".lean" && r_entries[i].len > 5 then 1 else 0)
+  let mut mods := fill cnt ""
+  let mut k : Nat := 0
+  for i in 0 .. c_entries.len do
+    let f := c_entries[i]
+    if str_ends_with f ".lean" && f.len > 5 then
+      mods[k] := cat2 "Count." (safe_slice f 0 (f.len - 5))
+      k := k + 1
+    else ()
+  for i in 0 .. r_entries.len do
+    let f := r_entries[i]
+    if str_ends_with f ".lean" && f.len > 5 then
+      mods[k] := cat2 "Ruchy." (safe_slice f 0 (f.len - 5))
+      k := k + 1
+    else ()
+  mods[k] := "RuchyCount"
+  mods[k + 1] := "SameAsRuchy"
+  Ok mods
+def extract_lean_version (out : Str) : Str :=
+  let lines := str_lines out
+  let first := if lines.len > 0 then lines[0] else str_trim out
+  let p1 := str_split first "version "
+  if p1.len < 2 then first
+  else
+    let p2 := str_split p1[1] ","
+    if p2.len > 0 then str_trim p2[0] else str_trim p1[1]
+def print_build_errors (log : Str) : Result () IoError :=
+  let lines := str_lines log
+  let mut rem : Nat := 0
+  let mut printed : Nat := 0
+  for i in 0 .. lines.len do
+    rem := if str_starts_with lines[i] "error" then 16 else rem
+    if rem > 0 && printed < 60 then
+      let _ := (eprint lines[i])?
+      rem := rem - 1
+      printed := printed + 1
+    else ()
+  Ok ()
+def print_tail (txt : Str) (n : Nat) : Result () IoError :=
+  let lines := str_lines txt
+  let start := if lines.len > n then lines.len - n else 0
+  for i in start .. lines.len do
+    let _ := (print lines[i])?
+    ()
+  Ok ()
+def arm64_lakefile (u : ()) : Str :=
+  "name = \"count\"\ndefaultTargets = [\"Count\"]\n\n[[lean_lib]]\nname = \"Arm\"\nsrcDir = \"LNSym\"\n\n[[lean_lib]]\nname = \"Tactics\"\nsrcDir = \"LNSym\"\n\n[[lean_lib]]\nname = \"Specs\"\nsrcDir = \"LNSym\"\n\n[[lean_lib]]\nname = \"Count\"\nglobs = [\"Count.+\"]\n\n[[lean_lib]]\nname = \"Ruchy\"\nglobs = [\"Ruchy.+\", \"RuchyCount\", \"SameAsRuchy\"]\n\n[[lean_exe]]\nname = \"lnsym\"\nroot = \"Main\"\nsrcDir = \"LNSym\"\n"
+def make_lean_env (tool_path : Str) (stack_kb : Str) : Vec (Str, Str) ? :=
+  if stack_kb != "" then [("PATH", tool_path), ("LEAN_STACK_SIZE_KB", stack_kb)]
+  else [("PATH", tool_path)]
+def run_lake_build (lake_bin : Str) (targets : Vec Str ?) (work : Str) (envp : Vec (Str, Str) ?) : Result Int IoError :=
+  let mut argv := fill (targets.len + 1) ""
+  argv[0] := "build"
+  for i in 0 .. targets.len do
+    argv[i + 1] := targets[i]
+  let (rc, out, err) := (exec_with lake_bin argv work envp "")?
+  let log := cat2 out err
+  let _ := (write_file (path_join work "build.log") log)?
+  if rc != 0 then
+    let _ := (print_build_errors log)?
+    let _ := (die_msg (cat3 "lake build " (str_join " " targets) " failed"))?
+    Ok rc
+  else Ok 0
+def resolve_lean_bin (work : Str) (pin : Str) (path_env : Str) (ruchy_lean : Str) : Result (Int, Str) IoError :=
+  if ruchy_lean != "" then Ok (0, ruchy_lean)
+  else
+    let p_env := [("PATH", path_env)]
+    let (sc, s_out, _) := (exec_with "uname" ["-s"] "" p_env "")?
+    let (mc, m_out, _) := (exec_with "uname" ["-m"] "" p_env "")?
+    if sc != 0 || mc != 0 then
+      let _ := (die_msg "uname failed")?
+      Ok (1, "")
+    else
+      let plat := cat3 (str_trim s_out) "-" (str_trim m_out)
+      let target := if plat == "Linux-x86_64" then "x86_64-linux" else if plat == "Linux-aarch64" then "aarch64-linux" else ""
+      if target == "" then
+        let _ := (die_msg (cat3 "lean.pin has no Lean for " plat "; set RUCHY_LEAN"))?
+        Ok (1, "")
+      else
+        let (version, sum, archive) := lookup_pin (read_file pin)? target
+        if !valid_archive_name archive || !str_ends_with archive ".tar.zst" || archive.len <= 8 then
+          let _ := (die_msg (cat2 "lean.pin names no archive: " target))?
+          Ok (1, "")
+        else
+          let lean := path_join (path_join (path_join work (safe_slice archive 0 (archive.len - 8))) "bin") "lean"
+          if (is_exec_bool lean)? then Ok (0, lean)
+          else
+            let miss := (need_tools ["curl", "tar", "zstd"] path_env)?
+            if miss != "" then
+              let _ := (die_msg (cat2 miss " is needed but not installed"))?
+              Ok (1, "")
+            else
+              let _ := (say (cat2 "downloading Lean " version))?
+              let arc_path := path_join work archive
+              let url := cat4 "https://github.com/leanprover/lean4/releases/download/v" version "/" archive
+              let (cc, _, cerr) := (exec_with "curl" ["-fsSL", "-o", arc_path, url] "" p_env "")?
+              if cc != 0 then
+                let _ := (die_msg (cat2 "curl failed: " (str_trim cerr)))?
+                Ok (cc, "")
+              else if (sha256_file arc_path)? != sum then
+                let _ := (die_msg (cat2 archive " does not have the SHA-256 of lean.pin"))?
+                Ok (1, "")
+              else
+                let (tc, _, terr) := (exec_with "tar" ["--zstd", "-xf", arc_path, "-C", work] "" p_env "")?
+                let _ := remove_file arc_path
+                if tc != 0 then
+                  let _ := (die_msg (cat2 "tar failed: " (str_trim terr)))?
+                  Ok (tc, "")
+                else Ok (0, lean)
+def git_rc (argv : Vec Str ?) (envp : Vec (Str, Str) ?) : Result Int IoError :=
+  let (c, _, _) := (exec_with "git" argv "" envp "")?
+  Ok c
+def model_commit_sha (u : ()) : Str := "9dbef107d4ffc5d1e9b0816c5b3f70d97c4de57e"
+def prepare_model (model : Str) (here : Str) (lean_env : Vec (Str, Str) ?) : Result Int IoError :=
+  let model_url := "https://github.com/leanprover/LNSym.git"
+  let model_commit := model_commit_sha ()
+  let mut grc : Int := if !(is_dir_bool (path_join model ".git"))? then (git_rc ["init", "-q", model] lean_env)? else 0
+  if grc == 0 && (git_rc ["-C", model, "cat-file", "-e", cat2 model_commit "^{commit}"] lean_env)? != 0 then
+    grc := (git_rc ["-C", model, "fetch", "-q", "--depth", "1", model_url, model_commit] lean_env)?
+  else ()
+  grc := if grc == 0 then (git_rc ["-C", model, "checkout", "-q", "--force", model_commit] lean_env)? else grc
+  grc := if grc == 0 then (git_rc ["-C", model, "clean", "-fdq"] lean_env)? else grc
+  grc := if grc == 0 then (git_rc ["-C", model, "apply", path_join here "lnsym.patch"] lean_env)? else grc
+  if grc != 0 then die_msg "failed to prepare LNSym model"
+  else
+    let _ := (say (cat3 "LNSym " (safe_slice model_commit 0 12) " with lnsym.patch"))?
+    Ok 0
+def copy_list (src : Str) (dst : Str) (names : Vec Str ?) : Result () IoError :=
+  for i in 0 .. names.len do
+    let _ := (copy_file (path_join src names[i]) (path_join dst names[i]))?
+    ()
+  Ok ()
+def stage_work (work : Str) (here : Str) (lean_env : Vec (Str, Str) ?) : Result () IoError :=
+  let _ := (exec_with "rm" ["-rf", "--", path_join work "Count", path_join work "Ruchy"] "" lean_env "")?
+  let _ := (copy_dir_files (path_join here "Count") (path_join work "Count"))?
+  let _ := (copy_list here work ["Check.lean", "SameAsRuchy.lean", "count.words"])?
+  let asm_dir := path_dirname here
+  let _ := (copy_file (path_join asm_dir "RuchyCount.lean") (path_join work "RuchyCount.lean"))?
+  let r_dst := path_join work "Ruchy"
+  let _ := (mkdir_p r_dst)?
+  let _ := (copy_list (path_join (path_dirname asm_dir) "Ruchy") r_dst ["Ir.lean", "Rel.lean"])?
+  let _ := (write_file (path_join work "lakefile.toml") (arm64_lakefile ()))?
+  Ok ()
+def run_leanchecker (bin : Str) (lake_bin : Str) (work : Str) (lean_env : Vec (Str, Str) ?) : Result Int IoError :=
+  let lc := path_join bin "leanchecker"
+  if !(is_exec_bool lc)? then
+    let _ := (say "this Lean has no leanchecker: the proof was checked once, when it was compiled")?
+    Ok 0
+  else
+    let mods := (collect_lean_modules work)?
+    let mut lc_args := fill (mods.len + 2) ""
+    lc_args[0] := "env"
+    lc_args[1] := lc
+    for i in 0 .. mods.len do
+      lc_args[i + 2] := mods[i]
+    let (r, _, lerr) := (exec_with lake_bin lc_args work lean_env "")?
+    if r != 0 then
+      let _ := (eprint_if lerr)?
+      let _ := (die_msg "leanchecker failed (it needs more than 64 GB of address space: see ulimit -v)")?
+      Ok r
+    else
+      let _ := (say (cat3 "leanchecker accepts all " (nat_to_str mods.len) " files of the proof"))?
+      Ok 0
+def run_conformance (tests : Str) (lake_bin : Str) (work : Str) (model : Str) (tool_path : Str) (lean_env : Vec (Str, Str) ?) : Result Int IoError :=
+  let (urc, uarch, _) := (exec_with "uname" ["-m"] "" lean_env "")?
+  if urc != 0 || str_trim uarch != "aarch64" then die_msg "--conformance needs a 64-bit Arm processor"
+  else
+    let miss := (need_tools ["gcc", "objdump"] tool_path)?
+    if miss != "" then die_msg (cat2 miss " is needed but not installed")
+    else
+      let lbr := (run_lake_build lake_bin ["lnsym"] work lean_env)?
+      if lbr != 0 then Ok lbr
+      else
+        let _ := (say (cat3 "conformance: " tests " tests for each word of count.words"))?
+        let (r, cout, cerr) := (exec_with (path_join work ".lake/build/bin/lnsym") ["--num-tests", tests, "--words", path_join work "count.words"] model lean_env "")?
+        let _ := (print_tail cout 12)?
+        if r != 0 then
+          let _ := (eprint_if cerr)?
+          let _ := (die_msg "the model and this processor differ")?
+          Ok r
+        else Ok 0
+def run_in_work (work : Str) (here : Str) (pin : Str) (tests : Str) (path_env : Str) (ruchy_lean : Str) (lake_ov : Str) (stack_kb : Str) : Result Int IoError :=
+  let t0 := (now_monotonic_ms ())?
+  let (lrc, lean) := (resolve_lean_bin work pin path_env ruchy_lean)?
+  if lrc != 0 then Ok lrc
+  else
+    let (prc, pref, _) := (exec_with lean ["--print-prefix"] "" [("PATH", path_env)] "")?
+    if prc != 0 then die_msg "lean --print-prefix failed"
+    else
+      let bin := path_join (str_trim pref) "bin"
+      let tool_path := cat3 bin ":" path_env
+      let lean_env := make_lean_env tool_path stack_kb
+      let lake_bin := if lake_ov != "" then lake_ov else path_join bin "lake"
+      let (vrc, vout, _) := (exec_with (path_join bin "lean") ["--version"] "" lean_env "")?
+      if vrc != 0 then die_msg "lean --version failed"
+      else
+        let _ := (say (cat2 "Lean " (extract_lean_version vout)))?
+        let model := path_join work "LNSym"
+        let mrc := (prepare_model model here lean_env)?
+        if mrc != 0 then Ok mrc
+        else
+          let _ := (stage_work work here lean_env)?
+          let _ := (say "compiling the model and the proof")?
+          let brc := (run_lake_build lake_bin ["Count", "Ruchy"] work lean_env)?
+          if brc != 0 then Ok brc
+          else
+            let (c1, _, _) := (exec_with (path_join bin "clang") ["--target=aarch64-linux-gnu", "-c", path_join here "count.s", "-o", "count.o"] work lean_env "")?
+            if c1 != 0 then die_msg "clang failed on count.s"
+            else
+              let (c2, _, _) := (exec_with (path_join bin "ld.lld") ["--image-base=0", "-Ttext", "0", "-e", "count", "--oformat", "binary", "-o", "count.bin", "count.o"] work lean_env "")?
+              if c2 != 0 then die_msg "ld.lld failed on count.o"
+              else
+                let (c3, od_out, _) := (exec_with "od" ["-An", "-v", "-tx4", "-w4", "--endian=little", "count.bin"] work lean_env "")?
+                if c3 != 0 then die_msg "od failed on count.bin"
+                else
+                  let _ := (write_file (path_join work "assembled.words") (str_replace od_out " " ""))?
+                  let (c4, _, _) := (exec_with "cmp" ["assembled.words", "count.words"] work lean_env "")?
+                  if c4 != 0 then die_msg "count.s does not assemble to count.words"
+                  else
+                    let _ := (say "count.s assembles to count.words")?
+                    let (chk_rc, chk_out, chk_err) := (exec_with lake_bin ["env", path_join bin "lean", "Check.lean"] work lean_env "")?
+                    let _ := (print_if chk_out)?
+                    if chk_rc != 0 then
+                      let _ := (eprint_if chk_err)?
+                      let _ := (die_msg "Check.lean failed")?
+                      Ok chk_rc
+                    else
+                      let lc_rc := (run_leanchecker bin lake_bin work lean_env)?
+                      if lc_rc != 0 then Ok lc_rc
+                      else
+                        let conf_rc := if tests != "" then (run_conformance tests lake_bin work model tool_path lean_env)? else 0
+                        if conf_rc != 0 then Ok conf_rc
+                        else
+                          let t1 := (now_monotonic_ms ())?
+                          let secs := if t1 >= t0 then (t1 - t0) / 1000 else 0
+                          let _ := (say (cat3 "done in " (nat_to_str secs) " s"))?
+                          Ok 0
+def check_required_tools (path_env : Str) : Result Str IoError :=
+  let miss := (need_tools ["git", "cmp", "od"] path_env)?
+  Ok (if miss != "" then cat2 miss " is needed but not installed" else "")
+def run_main_with_env (argv : Vec Str ?) (path_env : Str) (ruchy_lean : Str) (lake_ov : Str) (stack_kb : Str) : Result Int IoError :=
+  let (prc, perr, tests, work_arg) := parse_cli argv
+  if prc == -2 then
+    let _ := (print (usage_text ()))?
+    Ok 0
+  else if prc != 0 then usage_err perr
+  else
+    let here := (resolve_here ())?
+    if here == "" then die_msg "cannot locate lean/asm/arm64 directory"
+    else
+      let pin := path_join (path_dirname (path_dirname here)) "lean.pin"
+      let tool_err := (check_required_tools path_env)?
+      if tool_err != "" then die_msg tool_err
+      else if work_arg != "" then
+        let _ := (mkdir_p work_arg)?
+        run_in_work (realpath work_arg)? here pin tests path_env ruchy_lean lake_ov stack_kb
+      else
+        let tmp := (mktemp_dir "ruchy-asm-arm64")?
+        let res := run_in_work tmp here pin tests path_env ruchy_lean lake_ov stack_kb
+        let _ := remove_temp_dir tmp
+        res
+def write_exec_stub (path : Str) (body : Str) : Result () IoError :=
+  let _ := (write_file path body)?
+  let _ := (chmod_mode path 493)?
+  Ok ()
+def self_test_body (tmp : Str) (here : Str) (pin : Str) : Result Int IoError :=
+  let model_commit := model_commit_sha ()
+  let pfx := "name lean\nversion 4.37.1\nx86_64-linux 0000000000000000000000000000000000000000000000000000000000000000 "
+  if !is_lower_hex model_commit 40 then die_msg "self-test: model_commit invalid"
+  else if !(validate_pin_file pin)? then die_msg "self-test: lean.pin validation failed"
+  else if !(file_nonempty (path_join here "count.s"))? || !(file_nonempty (path_join here "count.words"))? || !(file_nonempty (path_join here "lnsym.patch"))? then
+    die_msg "self-test: required arm64 artifacts missing or empty"
+  else if validate_pin_content "" || validate_pin_content "name lean\nversion 4.37.1\n" || validate_pin_content "name lean\nversion 4.37.1\nx86_64-linux deadbeef lean.tar.zst\n" || validate_pin_content "name lean\nversion 4.37.1\nx86_64-linux DD354D8F12414DE3CA9C53290C70C38F4272BD6D6C9B659DA24FD3438873BEA1 lean.tar.zst\n" || validate_pin_content (cat2 pfx "sub/lean.tar.zst\n") || validate_pin_content (cat2 pfx "../lean.tar.zst\n") || validate_pin_content (cat2 pfx "/tmp/lean.tar.zst\n") || validate_pin_content (cat2 pfx "foo..bar.tar.zst\n") then
+    die_msg "self-test: tampered lean.pin accepted"
+  else
+    let (h1, _, _, _) := parse_cli ["--help"]
+    let (h2, _, _, _) := parse_cli ["-h"]
+    let (b_st, e_st, _, _) := parse_cli ["--self-test", "--help"]
+    let (b_unk, e_unk, _, _) := parse_cli ["--bogus"]
+    let (b_cm, e_cm, _, _) := parse_cli ["--conformance"]
+    let (b_cn, e_cn, _, _) := parse_cli ["--conformance", "abc"]
+    let (b_co, e_co, _, _) := parse_cli ["--conformance", "9999999999999999999"]
+    let (b_w2, e_w2, _, _) := parse_cli ["w1", "w2"]
+    let ut := usage_text ()
+    if h1 != -2 || h2 != -2 || !str_contains ut "usage:" || !str_contains ut "WORKDIR" then die_msg "self-test: help failed"
+    else if b_st != 2 || !str_contains e_st "--self-test cannot be combined" || b_unk != 2 || !str_contains e_unk "unknown option" then die_msg "self-test: cli option negative controls failed"
+    else if b_cm != 2 || !str_contains e_cm "--conformance" || b_cn != 2 || !str_contains e_cn "--conformance" || b_co != 2 || !str_contains e_co "--conformance" then die_msg "self-test: --conformance negative controls failed"
+    else if b_w2 != 2 || !str_contains e_w2 "more than one WORKDIR" then die_msg "self-test: extra WORKDIR failed"
+    else
+      let stub_bin := path_join tmp "stub_bin"
+      let fake_pref := path_join tmp "fake_lean"
+      let fake_bin := path_join fake_pref "bin"
+      let _ := (mkdir_p stub_bin)?
+      let _ := (mkdir_p fake_bin)?
+      let git_log := path_join tmp "git.log"
+      let lake_log := path_join tmp "lake.log"
+      let lc_log := path_join tmp "lc.log"
+      let tool_log := path_join tmp "tools.log"
+      let _ := (write_exec_stub (path_join stub_bin "git") (cat3 "#!/bin/sh\nPATH=\"/usr/bin:/bin:$PATH\"\nprintf '%s\\n' \"$*\" >> \"" git_log "\"\nif [ \"$1\" = \"init\" ]; then mkdir -p \"$3/.git\"; fi\nexit 0\n"))?
+      let _ := (write_exec_stub (path_join stub_bin "cmp") (cat3 "#!/bin/sh\nprintf 'cmp %s\\n' \"$*\" >> \"" tool_log "\"\nexit 0\n"))?
+      let _ := (write_exec_stub (path_join stub_bin "od") (cat3 "#!/bin/sh\nprintf 'od %s\\n' \"$*\" >> \"" tool_log "\"\nprintf ' 00000000\\n'\nexit 0\n"))?
+      let _ := (write_exec_stub (path_join stub_bin "rm") "#!/bin/sh\nexit 0\n")?
+      let fake_lean := path_join fake_bin "lean"
+      let _ := (write_exec_stub fake_lean (cat4 "#!/bin/sh\nprintf 'lean %s\\n' \"$*\" >> \"" tool_log "\"\nif [ \"$1\" = \"--print-prefix\" ]; then printf '%s\\n' \"" (cat2 fake_pref "\"; exit 0; fi\nif [ \"$1\" = \"--version\" ]; then printf 'Lean (version 4.37.1, stub)\\n'; exit 0; fi\nexit 0\n")))?
+      let _ := (write_exec_stub (path_join fake_bin "clang") (cat3 "#!/bin/sh\nprintf 'clang %s\\n' \"$*\" >> \"" tool_log "\"\nexit 0\n"))?
+      let _ := (write_exec_stub (path_join fake_bin "ld.lld") (cat3 "#!/bin/sh\nprintf 'ld.lld %s\\n' \"$*\" >> \"" tool_log "\"\nexit 0\n"))?
+      let fake_lake := path_join fake_bin "lake"
+      let _ := (write_exec_stub fake_lake (cat3 "#!/bin/sh\nprintf 'cwd=%s stack=%s args=%s\\n' \"$(pwd)\" \"${LEAN_STACK_SIZE_KB:-}\" \"$*\" >> \"" lake_log "\"\nif [ \"$1\" = \"env\" ]; then shift; exec \"$@\"; fi\nexit 0\n"))?
+      let fake_lc := path_join fake_bin "leanchecker"
+      let lc_ok_body := cat3 "#!/bin/sh\nprintf 'cwd=%s args=%s\\n' \"$(pwd)\" \"$*\" >> \"" lc_log "\"\nexit 0\n"
+      let _ := (write_exec_stub fake_lc lc_ok_body)?
+      let work_ok := path_join tmp "work_ok"
+      if (run_main_with_env [work_ok] stub_bin fake_lean fake_lake "65536")? != 0 then die_msg "self-test: positive pipeline failed"
+      else
+        let abs_work_ok := (realpath work_ok)?
+        let llog := (read_file lake_log)?
+        let lclog := (read_file lc_log)?
+        let glog := (read_file git_log)?
+        let tlog := (read_file tool_log)?
+        let awords := (read_file (path_join work_ok "assembled.words"))?
+        if !str_contains llog "build Count Ruchy" || !str_contains llog "stack=65536" || !str_contains llog abs_work_ok || !str_contains llog "Check.lean" then
+          die_msg "self-test: anti-vacuity failed for lake.log"
+        else if !str_contains lclog "Count." || !str_contains lclog "RuchyCount" || !str_contains lclog "SameAsRuchy" then
+          die_msg "self-test: anti-vacuity failed for leanchecker log"
+        else if !str_contains glog "apply" || !str_contains glog model_commit || !(file_nonempty (path_join work_ok "lakefile.toml"))? then
+          die_msg "self-test: anti-vacuity failed for git.log / lakefile.toml"
+        else if !str_contains tlog "clang --target=aarch64-linux-gnu" || !str_contains tlog "count.s" || !str_contains tlog "ld.lld " || !str_contains tlog "count.bin" || !str_contains tlog "od " || !str_contains tlog "cmp assembled.words count.words" || !str_contains tlog "lean Check.lean" || awords != "00000000\n" then
+          die_msg "self-test: anti-vacuity failed for tools.log / assembled.words"
+        else
+          let fail_lake := path_join tmp "fail_lake"
+          let fl_log := path_join tmp "fail_lake.log"
+          let _ := (write_exec_stub fail_lake (cat3 "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"" fl_log "\"\nif [ \"$1\" = \"build\" ]; then printf 'error: simulated lake failure\\n'; exit 13; fi\nif [ \"$1\" = \"env\" ]; then shift; exec \"$@\"; fi\nexit 0\n"))?
+          let work_fl := path_join tmp "work_fl"
+          let fl_rc := (run_main_with_env [work_fl] stub_bin fake_lean fail_lake "")?
+          let fllog := (read_file fl_log)?
+          let fl_blog := (read_file (path_join work_fl "build.log"))?
+          if fl_rc != 13 || !str_contains fllog "build " || str_contains fllog "env " || !str_contains fl_blog "simulated lake failure" then
+            die_msg "self-test: failing lake build was not isolated/propagated"
+          else
+            let _ := (write_exec_stub fake_lc "#!/bin/sh\nexit 17\n")?
+            if (run_main_with_env [path_join tmp "work_flc"] stub_bin fake_lean fake_lake "")? != 17 then
+              die_msg "self-test: failing leanchecker was not propagated"
+            else
+              let _ := (write_exec_stub fake_lc lc_ok_body)?
+              let empty_path := path_join tmp "empty_path"
+              let _ := (mkdir_p empty_path)?
+              let work_miss := path_join tmp "work_miss"
+              let miss_msg := (check_required_tools empty_path)?
+              let ok_msg := (check_required_tools stub_bin)?
+              let miss_rc := (run_main_with_env [work_miss] empty_path fake_lean fake_lake "")?
+              if !str_contains miss_msg "git is needed but not installed" || ok_msg != "" || miss_rc != 1 || (is_dir_bool work_miss)? then
+                die_msg "self-test: missing required tool was not refused before work"
+              else
+                let _ := (print "SELF-TEST OK: lean/asm/arm64/check.ruchy self-test passed")?
+                Ok 0
+def run_self_test (u : ()) : Result Int IoError :=
+  let here := (resolve_here ())?
+  if here == "" then die_msg "self-test: cannot locate lean/asm/arm64"
+  else
+    let pin := path_join (path_dirname (path_dirname here)) "lean.pin"
+    let tmp := (mktemp_dir "ruchy-asm-arm64-st")?
+    let res := self_test_body tmp here pin
+    let _ := remove_temp_dir tmp
+    res
+def main : Result () IoError :=
+  let argv := (args ())?
+  let (prc, _, _, _) := parse_cli argv
+  let rc :=
+    if prc == -1 then (run_self_test ())?
+    else (run_main_with_env argv (env_or "PATH" "")? (env_or "RUCHY_LEAN" "")? (env_or "LAKE" "")? (env_or "LEAN_STACK_SIZE_KB" "")?)?
+  let _ := (exit rc)?
+  Ok ()
