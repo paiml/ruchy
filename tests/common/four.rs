@@ -81,7 +81,18 @@ pub fn by(engine: Engine, src: &str) -> String {
 pub fn by_rust(src: &str) -> String {
     let dir = fresh("rust");
     let (text, program) = (dir.join("main.rs"), dir.join("main"));
-    let rust = ruchy::rust::emit(&lowered(src), "main.ruchy").expect("Rust");
+    let module = lowered(src);
+    let main_is_result = module
+        .fns
+        .iter()
+        .find(|f| f.name == "main")
+        .is_some_and(|f| {
+            matches!(
+                &f.ret,
+                ruchy::types::Ty::Named(name, args) if name == "Result" && args.len() == 2
+            )
+        });
+    let rust = ruchy::rust::emit(&module, "main.ruchy").expect("Rust");
     std::fs::write(&text, &rust).expect("write");
     let mut rustc = Command::new("rustc");
     let made = rustc
@@ -92,8 +103,19 @@ pub fn by_rust(src: &str) -> String {
     assert!(made.status.success(), "rustc: {err}\n{rust}");
     let out = Command::new(&program).output().expect("the program starts");
     std::fs::remove_dir_all(&dir).expect("remove");
-    assert!(out.status.success(), "the program: {out:?}");
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let want_code = if main_is_result
+        && stdout
+            .lines()
+            .last()
+            .is_some_and(|line| line.starts_with("Err "))
+    {
+        1
+    } else {
+        0
+    };
+    assert_eq!(out.status.code(), Some(want_code), "the program: {out:?}");
+    stdout
 }
 
 /// Interpreter, machine code and direct WASM of less than 4 KiB give the same:

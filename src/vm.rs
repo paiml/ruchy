@@ -23,6 +23,7 @@ use crate::ast::{BinOp, UnOp};
 use crate::code::{compile, Args, Code, Ins, Prim, Program};
 use crate::ir::{Module, Reg};
 use crate::stack;
+use crate::types::Ty;
 use crate::value::{equal, show, FnVal, Items, Target, Value};
 use std::cmp::Ordering;
 use std::io::Write;
@@ -136,6 +137,19 @@ pub fn run_with_args(
     out: &mut (dyn Write + Send),
     engine: Engine,
 ) -> Result<String, Fault> {
+    run_main_with_args(module, cli_args, out, engine).map(|(text, _)| text)
+}
+
+/// Runs `main` with script command-line arguments and returns
+/// `(canonical_text, is_result_err)`. `is_result_err` is `true` iff `main`
+/// has a public `Result T E` return type (not wrapped in `secret`) and
+/// returned the `Err` variant (tag 1).
+pub(crate) fn run_main_with_args(
+    module: &Module,
+    cli_args: &[String],
+    out: &mut (dyn Write + Send),
+    engine: Engine,
+) -> Result<(String, bool), Fault> {
     let out = Mutex::new(out);
     // A writer that panicked holding the lock left nothing half done
     // that a later write could harm.
@@ -144,7 +158,7 @@ pub fn run_with_args(
             .unwrap_or_else(PoisonError::into_inner)
             .write_all(bytes)
     };
-    let mut ran = stack::deep(|| run_here(module, cli_args, &write, engine, &["main"]))?;
+    let mut ran = stack::deep(|| run_here_tagged(module, cli_args, &write, engine, &["main"]))?;
     ran.pop().unwrap_or_else(|| Err(bad("nothing ran")))
 }
 
@@ -164,22 +178,31 @@ pub fn run_each(
             .unwrap_or_else(PoisonError::into_inner)
             .write_all(bytes)
     };
-    stack::deep(|| run_here(module, &[], &write, engine, names))
+    let ran = stack::deep(|| run_here_tagged(module, &[], &write, engine, names))?;
+    Ok(ran.into_iter().map(|r| r.map(|(text, _)| text)).collect())
 }
 
-fn run_here(
+fn is_public_result_err(value: &Value, ret: &Ty) -> bool {
+    matches!(ret, Ty::Named(name, args) if name == "Result" && args.len() == 2)
+        && matches!(value, Value::Variant(1, _))
+}
+
+type TaggedRun = Result<(String, bool), Fault>;
+
+fn run_here_tagged(
     module: &Module,
     cli_args: &[String],
     out: crate::io::Out,
     engine: Engine,
     names: &[&str],
-) -> Result<Vec<Result<String, Fault>>, Fault> {
+) -> Result<Vec<TaggedRun>, Fault> {
     let ready = Ready::new(module, engine)?;
     let run = |name: &&str| {
         let value = ready.call_with_args(name, Vec::new(), cli_args, out)?;
         let ret = module.fns.iter().find(|f| f.name == **name).map(|f| &f.ret);
         let ret = ret.ok_or_else(|| bad("a function that ran is not there"))?;
-        Ok(show(&value, ret, &module.types))
+        let is_err = is_public_result_err(&value, ret);
+        Ok((show(&value, ret, &module.types), is_err))
     };
     Ok(names.iter().map(run).collect())
 }

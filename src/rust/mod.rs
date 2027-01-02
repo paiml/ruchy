@@ -709,12 +709,19 @@ fn written(
         e.func(i, f)?;
     }
     let _ = e.show(&module.fns[main].ret);
+    let main_exit = match &module.fns[main].ret {
+        Ty::Named(name, args) if name == "Result" && args.len() == 2 => {
+            let made = e.made(&module.fns[main].ret);
+            format!("if matches!(&*v, {made}::V1(..)) {{ 1 }} else {{ 0 }}")
+        }
+        _ => "0".to_string(),
+    };
     let _ = writeln!(
         e.out,
         "\nfn run() -> i32 {{\n    let mut rt = Rt {{ depth: 0, regs: 0, out: std::io::stdout() }};\n    \
          match f{main}(&mut rt) {{\n        Ok(v) => {{\n            let mut s = String::new();\n            \
          show0(&v, false, &mut s);\n            s.push('\\n');\n            \
-         let _ = rt.out.lock().write_all(s.as_bytes());\n            0\n        }}\n        \
+         let _ = rt.out.lock().write_all(s.as_bytes());\n            {main_exit}\n        }}\n        \
          Err(fault) => {{\n            \
          let _ = writeln!(std::io::stderr(), \"{{FILE}}: fault: {{fault}}\");\n            3\n        }}\n    }}\n}}\n\n\
 "

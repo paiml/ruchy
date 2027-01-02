@@ -289,10 +289,15 @@ fn remove_file(path: &Value) -> Result<Value, Fault> {
     }
 }
 
-/// `exit code`: stops the program with status `code` clamped to `0..=255`.
+/// `exit code`: stops the program with status `code` in `0..=255`.
+/// Negative codes (such as `-1` from a signal-terminated child) fail closed
+/// as `1` rather than clamping to `0`; codes above `255` clamp to `255`.
 fn exit(code: &Value) -> Result<Value, Fault> {
     match code {
-        Value::Int(n) => Err(Fault::Exit((*n).clamp(0, 255) as u8)),
+        Value::Int(n) => {
+            let status = if *n < 0 { 1 } else { (*n).min(255) as u8 };
+            Err(Fault::Exit(status))
+        }
         _ => Err(bad("`exit` given a value that is not an Int")),
     }
 }

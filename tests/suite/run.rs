@@ -69,6 +69,21 @@ fn built(source: &str, new_edition: bool) -> std::path::PathBuf {
     dir
 }
 
+/// Whether `main` has a public `Result T E` return type (not wrapped in `secret`).
+#[cfg(not(target_family = "wasm"))]
+fn main_returns_public_result(module: &Module) -> bool {
+    module
+        .fns
+        .iter()
+        .find(|f| f.name == "main")
+        .is_some_and(|f| {
+            matches!(
+                &f.ret,
+                ruchy::types::Ty::Named(name, args) if name == "Result" && args.len() == 2
+            )
+        })
+}
+
 /// The program in `dir` prints what the interpreter prints and ends as it does.
 #[cfg(not(target_family = "wasm"))]
 fn ends_as(
@@ -77,6 +92,7 @@ fn ends_as(
     want: &Result<String, Fault>,
     printed: &[u8],
     source: &str,
+    main_is_result: bool,
 ) {
     let mut program = std::process::Command::new(dir.join("program"));
     let ran = program.args(args).output().unwrap();
@@ -86,7 +102,14 @@ fn ends_as(
     );
     let printed = String::from_utf8_lossy(printed);
     let (want_out, want_err, status) = match want {
-        Ok(value) => (format!("{printed}{value}\n"), String::new(), 0),
+        Ok(value) => {
+            let code = if main_is_result && value.starts_with("Err ") {
+                1
+            } else {
+                0
+            };
+            (format!("{printed}{value}\n"), String::new(), code)
+        }
         Err(fault) => (printed.to_string(), format!("program: fault: {fault}\n"), 3),
     };
     assert_eq!((out, err), (want_out, want_err), "{source}");
@@ -105,7 +128,14 @@ fn as_rust(module: &Module, want: &Result<String, Fault>, printed: &[u8]) {
         return;
     };
     let dir = built(&source, NEW.fetch_xor(true, Ordering::Relaxed));
-    ends_as(&dir, &[], want, printed, &source);
+    ends_as(
+        &dir,
+        &[],
+        want,
+        printed,
+        &source,
+        main_returns_public_result(module),
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -129,14 +159,21 @@ fn each_as_rust(modules: &[Module]) {
             let main = main.replacen("\nconst FILE", "\nuse std;\nconst FILE", 1);
             all += &format!("mod p{k} {{\n{main}\n}}\n");
             arms += &format!("        Some(\"{k}\") => p{k}::main(),\n");
-            runs.push((want, printed, source));
+            runs.push((want, printed, source, main_returns_public_result(module)));
         }
         all += &format!(
             "fn main() {{\n    match std::env::args().nth(1).as_deref() {{\n{arms}        _ => {{}}\n    }}\n}}\n"
         );
         let dir = built(&all, new_edition);
-        for (k, (want, printed, source)) in runs.iter().enumerate() {
-            ends_as(&dir, &[k.to_string()], want, printed, source);
+        for (k, (want, printed, source, main_is_result)) in runs.iter().enumerate() {
+            ends_as(
+                &dir,
+                &[k.to_string()],
+                want,
+                printed,
+                source,
+                *main_is_result,
+            );
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

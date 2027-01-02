@@ -17,8 +17,8 @@ use std::io::{BufRead, Write};
 
 /// The command worked.
 pub const OK: u8 = 0;
-/// The program has a compile-time error or no `main` to run, or its
-/// file cannot be read.
+/// The program has a compile-time error or no `main` to run, its file
+/// cannot be read, or `main : Result T E` returned `Err _`.
 pub const REJECTED: u8 = 1;
 /// The command line is not one this binary knows.
 pub const USAGE: u8 = 2;
@@ -945,9 +945,9 @@ fn ran(
             fields.append(&mut extra);
             (Ok(document(file, fields)), status)
         };
-        return match vm::run_with_args(module, script_args, &mut cap, engine) {
-            Ok(value) => reply(
-                true,
+        return match vm::run_main_with_args(module, script_args, &mut cap, engine) {
+            Ok((value, is_err)) => reply(
+                !is_err,
                 vec![
                     ("value".into(), Json::Str(value)),
                     (
@@ -955,7 +955,7 @@ fn ran(
                         Json::Str(String::from_utf8_lossy(&cap).into_owned()),
                     ),
                 ],
-                OK,
+                if is_err { REJECTED } else { OK },
             ),
             Err(vm::Fault::Exit(code)) => reply(
                 code == 0,
@@ -978,8 +978,8 @@ fn ran(
             ),
         };
     }
-    match vm::run_with_args(module, script_args, out, engine) {
-        Ok(value) => (Ok(format!("{value}\n")), OK),
+    match vm::run_main_with_args(module, script_args, out, engine) {
+        Ok((value, is_err)) => (Ok(format!("{value}\n")), if is_err { REJECTED } else { OK }),
         Err(vm::Fault::Exit(code)) => (Ok(String::new()), code),
         Err(vm::Fault::Entry(problem)) => (Err(format!("{file}: {problem}\n")), REJECTED),
         Err(fault) => (Err(format!("{file}: fault: {fault}\n")), FAULTED),
@@ -1099,6 +1099,7 @@ fn bench_transpiled_rust(
     file: &str,
     module: &Module,
     runs: usize,
+    expect_err: bool,
 ) -> Result<(f64, String), String> {
     let rs = crate::rust::emit(module, file).map_err(|e| format!("{file}: {e}\n"))?;
     let dir = crate::temp::folder("bench").map_err(|e| format!("{file}: {e}\n"))?;
@@ -1119,6 +1120,7 @@ fn bench_transpiled_rust(
             String::from_utf8_lossy(&compile.stderr)
         ));
     }
+    let want_code = if expect_err { i32::from(REJECTED) } else { 0 };
     let mut times = Vec::with_capacity(runs);
     let mut last = String::new();
     for _ in 0..runs {
@@ -1127,10 +1129,10 @@ fn bench_transpiled_rust(
             .output()
             .map_err(|e| format!("{file}: failed to run compiled binary: {e}\n"))?;
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
-        if !out.status.success() {
+        if out.status.code() != Some(want_code) {
             let _ = std::fs::remove_dir_all(&dir);
             return Err(format!(
-                "{file}: compiled Rust exited with {}: {}\n",
+                "{file}: compiled Rust exited with {} (expected {want_code}): {}\n",
                 out.status,
                 String::from_utf8_lossy(&out.stderr)
             ));
@@ -1143,24 +1145,27 @@ fn bench_transpiled_rust(
     Ok((times[times.len() / 2], last))
 }
 
-/// The median time in milliseconds and the result of one engine.
+/// The median time in milliseconds, formatted result, and `Result::Err` flag of one engine.
 fn bench_engine(
     file: &str,
     module: &Module,
     runs: usize,
     engine: vm::Engine,
-) -> Result<(f64, String), String> {
+) -> Result<(f64, String, bool), String> {
     let mut times = Vec::with_capacity(runs);
     let mut last = String::new();
+    let mut last_err = false;
     for _ in 0..runs {
         let mut sink = Vec::new();
         let t0 = std::time::Instant::now();
-        let res = vm::run_with(module, &mut sink, engine);
-        last = res.map_err(|f| format!("{file}: fault: {f}\n"))?;
+        let res = vm::run_main_with_args(module, &[], &mut sink, engine);
+        let (val, is_err) = res.map_err(|f| format!("{file}: fault: {f}\n"))?;
+        last = val;
+        last_err = is_err;
         times.push(t0.elapsed().as_secs_f64() * 1000.0);
     }
     times.sort_by(f64::total_cmp);
-    Ok((times[times.len() / 2], last))
+    Ok((times[times.len() / 2], last, last_err))
 }
 
 fn benched(file: &str, module: &Module, opts: &CliOpts) -> Outcome {
@@ -1172,7 +1177,7 @@ fn benched(file: &str, module: &Module, opts: &CliOpts) -> Outcome {
 
 fn bench_all(file: &str, module: &Module, opts: &CliOpts) -> Result<String, String> {
     let runs = opts.runs.unwrap_or(11);
-    let (vm_ms, vm_out) = bench_engine(file, module, runs, vm::Engine::Interpreter)?;
+    let (vm_ms, vm_out, vm_err) = bench_engine(file, module, runs, vm::Engine::Interpreter)?;
     let same = |name: &str, out: &str| match out == vm_out {
         true => Ok(()),
         false => Err(format!(
@@ -1180,12 +1185,17 @@ fn bench_all(file: &str, module: &Module, opts: &CliOpts) -> Result<String, Stri
         )),
     };
     let faster = |ms: f64| if ms > 0.0 { vm_ms / ms } else { 1.0 };
-    let (jit_ms, jit_out) = bench_engine(file, module, runs, vm::Engine::Jit)?;
+    let (jit_ms, jit_out, jit_err) = bench_engine(file, module, runs, vm::Engine::Jit)?;
     same("jit", &jit_out)?;
+    if jit_err != vm_err {
+        return Err(format!(
+            "{file}: exit-status parity mismatch between vm ({vm_err}) and jit ({jit_err})\n"
+        ));
+    }
     let speedup = faster(jit_ms);
     let mut rust = None;
     if opts.bench_rust {
-        let (ms, out) = bench_transpiled_rust(file, module, runs)?;
+        let (ms, out) = bench_transpiled_rust(file, module, runs, vm_err)?;
         same("rust", &out)?;
         rust = Some((ms, faster(ms)));
     }
