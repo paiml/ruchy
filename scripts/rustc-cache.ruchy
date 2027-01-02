@@ -1,0 +1,464 @@
+-- `rustc` cache wrapper for CI tests. A program built before from the same text
+-- with the same options is taken from RUSTC_CACHE and not built again.
+-- Pure Ruchy counterpart to scripts/rustc-cache.sh.
+--
+--   RUSTC_REAL=... RUSTC_VERSION=... RUSTC_CACHE=... ruchy run scripts/rustc-cache.ruchy -- [rustc args...]
+--   ruchy run scripts/rustc-cache.ruchy -- --self-test
+
+def cat2 (a : Str) (b : Str) : Str :=
+  str_join "" [a, b]
+
+def cat3 (a : Str) (b : Str) (c : Str) : Str :=
+  str_join "" [a, b, c]
+
+def cat4 (a : Str) (b : Str) (c : Str) (d : Str) : Str :=
+  str_join "" [a, b, c, d]
+
+def is_file_bool (p : Str) : Result Bool IoError :=
+  match is_file p
+  | Ok b => Ok b
+  | Err _ => Ok false
+
+def is_exists_bool (p : Str) : Result Bool IoError :=
+  let (rc, _, _) := (exec "test" ["-e", p])?
+  Ok (rc == 0)
+
+def is_symlink_bool (p : Str) : Result Bool IoError :=
+  let (rc, _, _) := (exec "test" ["-L", p])?
+  Ok (rc == 0)
+
+def strip_one_trailing_nl (s : Str) : Str :=
+  if str_ends_with s "\n" then
+    let cs := str_split s ""
+    str_slice s 0 (cs.len - 1)
+  else
+    s
+def is_word_char (c : Str) : Bool :=
+  str_contains "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_" c
+
+def is_lower_ident_char (c : Str) : Bool :=
+  str_contains "abcdefghijklmnopqrstuvwxyz0123456789_" c
+
+def is_ws_char (c : Str) : Bool :=
+  c == " " || c == "\t" || c == "\n" || c == "\r"
+
+def parse_path_attr_name (line : Str) : Option Str :=
+  let pref := "#[path = \""
+  let suff := ".rs\"]"
+  if !str_starts_with line pref || !str_ends_with line suff then
+    None
+  else
+    let lcs := str_split line ""
+    let p_len : Nat := 10
+    let s_len : Nat := 5
+    if lcs.len <= p_len + s_len then
+      None
+    else
+      let name := str_slice line p_len (lcs.len - s_len)
+      let ncs := str_split name ""
+      let mut ok := ncs.len > 0
+      for i in 0 .. ncs.len do
+        if !is_lower_ident_char ncs[i] then
+          ok := false
+        else ()
+      if ok then Some name else None
+
+def is_allowed_flag (arg : Str) : Bool :=
+  arg == "-O" || arg == "-A" || arg == "-C" || arg == "-D"
+    || arg == "--edition" || str_starts_with arg "--edition="
+    || arg == "--cap-lints" || arg == "--crate-name"
+    || arg == "--crate-type" || arg == "--cfg"
+
+def is_bypass_option (arg : Str) : Bool :=
+  str_starts_with arg "incremental="
+    || str_contains arg "link-arg"
+    || str_contains arg "link_arg"
+    || str_contains arg "linker"
+    || str_contains arg "target-cpu=native"
+    || str_contains arg "target_cpu=native"
+    || str_contains arg "profile-use"
+    || str_contains arg "profile_use"
+
+def skip_ws (cs : Vec Str ?) (pos : Nat) : Nat :=
+  let mut p := pos
+  while p < cs.len && is_ws_char cs[p] do
+    p := p + 1
+  p
+
+def source_is_cacheable (combined : Str) (parts_count : Nat) : Bool :=
+  let cs := str_split combined ""
+  let n := cs.len
+  let mut i : Nat := 0
+  let mut ok := true
+  let mut mod_total : Nat := 0
+  let mut mod_inline : Nat := 0
+
+  while i < n && ok do
+    if is_word_char cs[i] then
+      let start := i
+      while i < n && is_word_char cs[i] do
+        i := i + 1
+      let tok := str_slice combined start i
+      if tok == "include" || tok == "include_str" || tok == "include_bytes" || tok == "incbin" || tok == "option_env" then
+        ok := false
+      else if tok == "file" then
+        let p := skip_ws cs i
+        if p < n && cs[p] == "!" then
+          ok := false
+        else if p + 2 <= n && cs[p] == "a" && cs[p + 1] == "s" && (p + 2 == n || !is_word_char cs[p + 2]) then
+          ok := false
+        else ()
+      else if tok == "env" then
+        let p := skip_ws cs i
+        let ok_colon := p + 1 < n && cs[p] == ":" && cs[p + 1] == ":"
+        let ok_semi := p < n && cs[p] == ";"
+        if !ok_colon && !ok_semi then
+          ok := false
+        else ()
+      else if tok == "mod" then
+        mod_total := mod_total + 1
+        let p := skip_ws cs i
+        if p > i && p < n && is_word_char cs[p] then
+          let mut q := p
+          while q < n && is_word_char cs[q] do
+            q := q + 1
+          let r := skip_ws cs q
+          if r < n && cs[r] == "{" then
+            mod_inline := mod_inline + 1
+          else ()
+        else ()
+      else ()
+    else
+      i := i + 1
+
+  ok && mod_total == mod_inline + parts_count
+
+def passthrough_rustc (real : Str) (argv : Vec Str ?) : Result Int IoError :=
+  let (rc, out, err_out) := (exec real argv)?
+  if out != "" then
+    let _ := (print (strip_one_trailing_nl out))?
+    ()
+  else ()
+  if err_out != "" then
+    let _ := (eprint (strip_one_trailing_nl err_out))?
+    ()
+  else ()
+  Ok rc
+
+def run_rustc_cache (argv : Vec Str ?) (real : Str) (cache : Str) (version : Str) : Result Int IoError :=
+  let mut out_path := ""
+  let mut seen_out := false
+  let mut src_path := ""
+  let mut opts := fill (argv.len + 1) ""
+  let mut opt_n : Nat := 0
+  let mut bypass := false
+  let mut i : Nat := 0
+
+  while i < argv.len && !bypass do
+    let arg := argv[i]
+    if arg == "-o" then
+      if seen_out then
+        bypass := true
+      else
+        seen_out := true
+        i := i + 1
+        if i < argv.len then
+          out_path := argv[i]
+        else
+          bypass := true
+    else if is_allowed_flag arg then
+      opts[opt_n] := arg
+      opt_n := opt_n + 1
+    else if str_starts_with arg "-" || str_starts_with arg "@" then
+      bypass := true
+    else if str_ends_with arg ".rs" then
+      if src_path != "" then
+        bypass := true
+      else
+        src_path := arg
+    else if is_bypass_option arg then
+      bypass := true
+    else
+      opts[opt_n] := arg
+      opt_n := opt_n + 1
+    i := i + 1
+
+  if bypass || out_path == "" || out_path == "-" || str_starts_with out_path "-" || src_path == "" then
+    passthrough_rustc real argv
+  else
+    let src_ok := (is_file_bool src_path)?
+    if !src_ok then
+      passthrough_rustc real argv
+    else
+      let out_is_link := (is_symlink_bool out_path)?
+      let out_exists := (is_exists_bool out_path)?
+      let out_is_file := (is_file_bool out_path)?
+      if out_is_link || (out_exists && !out_is_file) then
+        passthrough_rustc real argv
+      else
+        let src_text := (read_file src_path)?
+        let lines := str_lines src_text
+        let folder := path_dirname src_path
+        let mut parts := fill (lines.len + 1) ""
+        let mut part_n : Nat := 0
+        let mut li : Nat := 0
+        let mut scanning := true
+        while scanning && li + 1 < lines.len do
+          match parse_path_attr_name lines[li]
+          | None =>
+            scanning := false
+          | Some name =>
+            let want_mod := cat3 "mod " name ";"
+            let part_path := path_join folder (cat2 name ".rs")
+            let part_ok := (is_file_bool part_path)?
+            if lines[li + 1] == want_mod && part_ok then
+              parts[part_n] := part_path
+              part_n := part_n + 1
+              li := li + 2
+            else
+              scanning := false
+
+        let mut combined_parts := fill (part_n + 1) ""
+        combined_parts[0] := src_text
+        for k in 0 .. part_n do
+          let ptxt := (read_file parts[k])?
+          let cidx := k + 1
+          combined_parts[cidx] := ptxt
+        let combined := str_join "\n" combined_parts
+
+        if !source_is_cacheable combined part_n then
+          passthrough_rustc real argv
+        else
+          let mut key_parts := fill (opt_n + part_n + 3) ""
+          key_parts[0] := version
+          key_parts[1] := path_basename src_path
+          for k in 0 .. opt_n do
+            let oidx := 2 + k
+            key_parts[oidx] := opts[k]
+          for k in 0 .. part_n do
+            let h := (sha256_file parts[k])?
+            let pidx := 2 + opt_n + k
+            key_parts[pidx] := cat3 (path_basename parts[k]) " " h
+          let sidx := 2 + opt_n + part_n
+          key_parts[sidx] := src_text
+          let key_hex := sha256_str (str_join "\n" key_parts)
+          let kept := path_join cache key_hex
+          let hit := (is_file_bool kept)?
+          if hit then
+            let _ := (exec "touch" ["-c", "--", kept])?
+            if out_exists then
+              let _ := remove_file out_path
+              ()
+            else ()
+            let (cp_rc, _, _) := (exec "cp" ["-p", "--", kept, out_path])?
+            Ok cp_rc
+          else
+            let (rc, out, err_out) := (exec real argv)?
+            if out != "" then
+              let _ := (print (strip_one_trailing_nl out))?
+              ()
+            else ()
+            if err_out != "" then
+              let _ := (eprint (strip_one_trailing_nl err_out))?
+              ()
+            else ()
+            if rc != 0 then
+              Ok rc
+            else
+              if err_out == "" then
+                let (x_rc, _, _) := (exec "test" ["-x", out_path])?
+                if x_rc == 0 then
+                  let _ := (mkdir_p cache)?
+                  let (mk_rc, mk_out, _) := (exec "mktemp" ["--", cat2 kept ".tmp.XXXXXX"])?
+                  if mk_rc == 0 then
+                    let tmp_out := str_trim mk_out
+                    if tmp_out != "" then
+                      let (cp_rc, _, _) := (exec "cp" ["-p", "--", out_path, tmp_out])?
+                      if cp_rc == 0 then
+                        let (mv_rc, _, _) := (exec "mv" ["-f", "--", tmp_out, kept])?
+                        if mv_rc != 0 then
+                          let _ := remove_file tmp_out
+                          Ok 0
+                        else
+                          Ok 0
+                      else
+                        let _ := remove_file tmp_out
+                        Ok 0
+                    else
+                      Ok 0
+                  else
+                    Ok 0
+                else
+                  Ok 0
+              else
+                Ok 0
+
+def count_file_lines (p : Str) : Result Nat IoError :=
+  let exists := (is_file_bool p)?
+  if !exists then
+    Ok 0
+  else
+    let txt := (read_file p)?
+    let ls := str_lines txt
+    Ok ls.len
+
+def self_test_body (dir : Str) : Result Int IoError :=
+  let stub_rustc := path_join dir "real-rustc"
+  let cache_dir := path_join dir "cache"
+  let calls_file := path_join dir "calls"
+  let work_dir := path_join dir "work"
+  let _ := (mkdir_p work_dir)?
+
+  let stub_body := "#!/usr/bin/env bash\nset -euo pipefail\nprintf '%s\\n' \"$*\" >>\"$(dirname \"$0\")/calls\"\nout=\"\" src=\"\"\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    -o) out=\"${2:-}\"; shift ;;\n    *.rs) src=\"$1\" ;;\n  esac\n  shift\ndone\n[ -n \"$src\" ] || { echo \"rustc 1.0\"; exit 0; }\nif grep -q \"TRIGGER_ERR\" \"$src\"; then\n  echo \"error: synthetic compile error\" >&2\n  exit 1\nfi\nif grep -q \"TRIGGER_WARN\" \"$src\"; then\n  echo \"warning: synthetic warning\" >&2\nfi\ncp \"$src\" \"$out\"\nif [ -f \"$out\" ]; then chmod 755 \"$out\"; fi\n"
+  let _ := (write_file stub_rustc stub_body)?
+  let _ := (exec_ok "chmod" ["755", stub_rustc])?
+
+  -- 1. Cache miss -> builds -> cache hit (stub called once)
+  let a_rs := path_join work_dir "a.rs"
+  let a_out := path_join work_dir "a"
+  let _ := (write_file a_rs "fn main() {}\n")?
+  let r1a := (run_rustc_cache ["--edition", "2021", "-O", "-o", a_out, a_rs] stub_rustc cache_dir "v1")?
+  let c1a := (count_file_lines calls_file)?
+  let _ := (remove_file a_out)?
+  let r1b := (run_rustc_cache ["--edition", "2021", "-O", "-o", a_out, a_rs] stub_rustc cache_dir "v1")?
+  let c1b := (count_file_lines calls_file)?
+  let (cmp1, _, _) := (exec "cmp" ["-s", a_out, a_rs])?
+  let ok1 := r1a == 0 && r1b == 0 && c1a == 1 && c1b == 1 && cmp1 == 0
+
+  -- 2. RUSTC_VERSION change -> rebuilds
+  let r2 := (run_rustc_cache ["--edition", "2021", "-O", "-o", a_out, a_rs] stub_rustc cache_dir "v2")?
+  let c2 := (count_file_lines calls_file)?
+  let ok2 := r2 == 0 && c2 == 2
+
+  -- 3. Option change -> rebuilds
+  let r3 := (run_rustc_cache ["--edition", "2021", "-O", "-C", "debuginfo=0", "-o", a_out, a_rs] stub_rustc cache_dir "v1")?
+  let c3 := (count_file_lines calls_file)?
+  let ok3 := r3 == 0 && c3 == 3
+
+  -- 4. Stderr warning -> not cached
+  let warn_rs := path_join work_dir "warn.rs"
+  let warn_out := path_join work_dir "warn"
+  let _ := (write_file warn_rs "fn main() { /* TRIGGER_WARN */ }\n")?
+  let r4a := (run_rustc_cache ["-O", "-o", warn_out, warn_rs] stub_rustc cache_dir "v1")?
+  let r4b := (run_rustc_cache ["-O", "-o", warn_out, warn_rs] stub_rustc cache_dir "v1")?
+  let c4 := (count_file_lines calls_file)?
+  let ok4 := r4a == 0 && r4b == 0 && c4 == 5
+
+  -- 5. Compile error -> nonzero exit and not cached
+  let err_rs := path_join work_dir "err.rs"
+  let err_out := path_join work_dir "err"
+  let _ := (write_file err_rs "fn main() { /* TRIGGER_ERR */ }\n")?
+  let r5a := (run_rustc_cache ["-O", "-o", err_out, err_rs] stub_rustc cache_dir "v1")?
+  let r5b := (run_rustc_cache ["-O", "-o", err_out, err_rs] stub_rustc cache_dir "v1")?
+  let c5 := (count_file_lines calls_file)?
+  let ok5 := r5a != 0 && r5b != 0 && c5 == 7
+
+  -- 6. include* / option_env / file! / env! / unexpanded mod -> bypasses cache; safe std::env::args & inline mod stay cacheable
+  let ok6 := !source_is_cacheable "const S: &str = include_str!(\"x\"); fn main() {}" 0
+    && !source_is_cacheable "const B: &[u8] = include_bytes!(\"x\"); fn main() {}" 0
+    && !source_is_cacheable "include!(\"x.rs\"); fn main() {}" 0
+    && !source_is_cacheable "const O: Option<&str> = option_env!(\"X\"); fn main() {}" 0
+    && !source_is_cacheable "const F: &str = file!(); fn main() {}" 0
+    && !source_is_cacheable "global_asm!(\".incbin foo\"); fn main() {}" 0
+    && !source_is_cacheable "const E: &str = env!(\"HOME\"); fn main() {}" 0
+    && !source_is_cacheable "mod foo; fn main() {}" 0
+    && source_is_cacheable "use std::env::args; mod inner { fn f() {} } fn main() {}" 0
+    && source_is_cacheable "#[path = \"way0.rs\"]\nmod way0;\nfn main() {}" 1
+
+  -- 7. Bypass options (-C link-arg=-s / -C link_arg=-s) and #[path] part mutation invalidation
+  let c7_before := (count_file_lines calls_file)?
+  let r7a1 := (run_rustc_cache ["-O", "-C", "link-arg=-s", "-o", a_out, a_rs] stub_rustc cache_dir "v1")?
+  let r7a2 := (run_rustc_cache ["-O", "-C", "link-arg=-s", "-o", a_out, a_rs] stub_rustc cache_dir "v1")?
+  let r7b1 := (run_rustc_cache ["-O", "-C", "link_arg=-s", "-o", a_out, a_rs] stub_rustc cache_dir "v1")?
+  let r7b2 := (run_rustc_cache ["-O", "-C", "link_arg=-s", "-o", a_out, a_rs] stub_rustc cache_dir "v1")?
+  let c7_after := (count_file_lines calls_file)?
+  let p_main := path_join work_dir "pmain.rs"
+  let p_part := path_join work_dir "way0.rs"
+  let p_out := path_join work_dir "pmain"
+  let _ := (write_file p_main "#[path = \"way0.rs\"]\nmod way0;\nfn main() {}\n")?
+  let _ := (write_file p_part "pub fn f() -> i32 { 1 }\n")?
+  let r7c := (run_rustc_cache ["-O", "-o", p_out, p_main] stub_rustc cache_dir "v1")?
+  let c7_p1 := (count_file_lines calls_file)?
+  let r7c_hit := (run_rustc_cache ["-O", "-o", p_out, p_main] stub_rustc cache_dir "v1")?
+  let c7_p1_hit := (count_file_lines calls_file)?
+  let _ := (write_file p_part "pub fn f() -> i32 { 2 }\n")?
+  let r7d := (run_rustc_cache ["-O", "-o", p_out, p_main] stub_rustc cache_dir "v1")?
+  let c7_p2 := (count_file_lines calls_file)?
+  let ok7 := r7a1 == 0 && r7a2 == 0 && r7b1 == 0 && r7b2 == 0 && c7_after == c7_before + 4 && r7c == 0 && r7c_hit == 0 && c7_p1_hit == c7_p1 && r7d == 0 && c7_p2 == c7_p1 + 1
+
+  -- 8. Symlink (live & dangling), directory output targets, and duplicate -o bypass warmed cache without clobbering
+  let live_link := path_join work_dir "live_link"
+  let dang_link := path_join work_dir "dang_link"
+  let out_dir := path_join work_dir "out_dir"
+  let _ := (mkdir_p out_dir)?
+  let _ := (exec_ok "ln" ["-s", a_out, live_link])?
+  let _ := (exec_ok "ln" ["-s", path_join work_dir "nonexistent", dang_link])?
+  let c8_before := (count_file_lines calls_file)?
+  let _ := (run_rustc_cache ["--edition", "2021", "-O", "-o", live_link, a_rs] stub_rustc cache_dir "v1")?
+  let _ := (run_rustc_cache ["--edition", "2021", "-O", "-o", dang_link, a_rs] stub_rustc cache_dir "v1")?
+  let _ := (run_rustc_cache ["--edition", "2021", "-O", "-o", out_dir, a_rs] stub_rustc cache_dir "v1")?
+  let _ := (run_rustc_cache ["--edition", "2021", "-O", "-o", a_out, "-o", a_out, a_rs] stub_rustc cache_dir "v1")?
+  let c8_after := (count_file_lines calls_file)?
+  let live_still_link := (is_symlink_bool live_link)?
+  let dang_still_link := (is_symlink_bool dang_link)?
+  let ok8 := c8_after == c8_before + 4 && live_still_link && dang_still_link
+
+  if !ok1 then
+    let _ := (eprint "FAIL: cache miss/hit control failed")?
+    Ok 1
+  else if !ok2 then
+    let _ := (eprint "FAIL: RUSTC_VERSION change control failed")?
+    Ok 1
+  else if !ok3 then
+    let _ := (eprint "FAIL: option change control failed")?
+    Ok 1
+  else if !ok4 then
+    let _ := (eprint "FAIL: warning build caching control failed")?
+    Ok 1
+  else if !ok5 then
+    let _ := (eprint "FAIL: compile error control failed")?
+    Ok 1
+  else if !ok6 then
+    let _ := (eprint "FAIL: source_is_cacheable bypass control failed")?
+    Ok 1
+  else if !ok7 then
+    let _ := (eprint "FAIL: bypass option or #[path] mutation control failed")?
+    Ok 1
+  else if !ok8 then
+    let _ := (eprint "FAIL: symlink/directory output refusal control failed")?
+    Ok 1
+  else
+    let _ := (print "SELF-TEST OK: rustc-cache.ruchy self-test passed")?
+    Ok 0
+
+def self_test (u : ()) : Result Int IoError :=
+  let dir := (mktemp_dir "rustc-cache-st")?
+  let res := self_test_body dir
+  let _ := remove_temp_dir dir
+  res
+
+def env_var_trimmed (name : Str) : Result Str IoError :=
+  match env_var name
+  | Ok v => Ok (str_trim v)
+  | Err _ => Ok ""
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  if argv.len == 1 && argv[0] == "--self-test" then
+    self_test ()
+  else
+    let real := (env_var_trimmed "RUSTC_REAL")?
+    let cache := (env_var_trimmed "RUSTC_CACHE")?
+    let version := (env_var_trimmed "RUSTC_VERSION")?
+    if real == "" || cache == "" || version == "" then
+      let _ := (eprint "rustc-cache: RUSTC_REAL, RUSTC_CACHE, and RUSTC_VERSION must be non-empty")?
+      Ok 2
+    else
+      run_rustc_cache argv real cache version
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit code
+  | Err _ =>
+    let _ := eprint "rustc-cache: unexpected I/O error"
+    exit 1
